@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>颜趣 FaceLab · 100% 本地 AI 趣味人脸实验室</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-header">
+      <div class="brand">
+        <div class="brand-mark">✨</div>
+        <div>
+          <h1 class="brand-title">颜趣 FaceLab</h1>
+          <p class="brand-sub">假笑鉴定 · 左右脸照妖镜 · 骨相变化 &amp; 夫妻相</p>
+        </div>
+      </div>
+      <div class="privacy-pill">🔒 100% 浏览器本地算力 · 照片永不上传</div>
+    </header>
+
+    <div id="modelStatus" class="status-banner">
+      <div class="spinner"></div>
+      <span>正在本地初始化 AI 人脸引擎（约 3.6 MB，加载后可完全断网运行）...</span>
+    </div>
+
+    <nav class="main-tabs" role="tablist">
+      <button class="tab-btn active" data-tab="smile" type="button">
+        <strong>😄 假笑鉴定 &amp; 憋笑挑战</strong>
+        <span>测真笑含金量 / 实时破功心电图</span>
+      </button>
+      <button class="tab-btn" data-tab="mirror" type="button">
+        <strong>🪞 左右脸照妖镜</strong>
+        <span>全左脸 vs 全右脸 + 最佳上镜角度</span>
+      </button>
+      <button class="tab-btn" data-tab="compare" type="button">
+        <strong>🧬 骨相变化 &amp; 夫妻相</strong>
+        <span>去角度去表情对比 · 越长越像测试</span>
+      </button>
+    </nav>
+
+    <!-- ==================== TAB 1: SMILE & TRY NOT TO LAUGH ==================== -->
+    <section id="panel-smile" class="panel active">
+      <div class="sub-tabs">
+        <button class="sub-tab-btn active" data-smile-sub="judge" type="button">📸 假笑鉴定器</button>
+        <button class="sub-tab-btn" data-smile-sub="challenge" type="button">🤣 30 秒憋笑挑战</button>
+      </div>
+
+      <!-- 1A: Smile Judge -->
+      <div id="smile-sub-judge" class="sub-panel active">
+        <div class="split-layout">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">上传或拍摄一张笑脸照</h2>
+                <p class="card-desc">基于杜氏微笑原理，拆解嘴角与眼周/苹果肌协同发力</p>
+              </div>
+            </div>
+            <div class="photo-slot" id="smileSlot">
+              <div class="slot-preview" id="smilePreview">
+                <div class="slot-empty">
+                  <span class="icon">🙂</span>
+                  上传照片、开摄像头拍一张，或点下方示例图秒测
+                </div>
+              </div>
+              <div class="btn-row">
+                <label class="btn btn-primary btn-sm">
+                  📁 上传照片
+                  <input type="file" accept="image/*" id="smileFile" hidden />
+                </label>
+                <button class="btn btn-sm" id="smileCamBtn" type="button">📷 拍照</button>
+              </div>
+            </div>
+            <div class="sample-strip">
+              <span class="sample-strip-label">示例秒测：</span>
+              <button class="sample-chip" data-smile-sample="./samples/person_a_2.jpg" type="button">
+                <img src="./samples/person_a_2.jpg" alt="露齿大笑" />露齿大笑
+              </button>
+              <button class="sample-chip" data-smile-sample="./samples/person_a_1.jpg" type="button">
+                <img src="./samples/person_a_1.jpg" alt="自然微笑" />自然微笑
+              </button>
+              <button class="sample-chip" data-smile-sample="./samples/person_b_1.jpg" type="button">
+                <img src="./samples/person_b_1.jpg" alt="示例B" />示例 B
+              </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">假笑鉴定报告</h2>
+                <p class="card-desc">越高的「真笑含金量」代表眼角苹果肌越诚实</p>
+              </div>
+              <button class="btn btn-sm" id="smileExportBtn" type="button" disabled>🖼️ 导出海报卡</button>
+            </div>
+            <div id="smileResultArea">
+              <div class="result-placeholder">选择或拍摄一张照片后，这里会立刻生成你的《假笑鉴定报告》</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 1B: 30s Try-Not-To-Laugh Challenge -->
+      <div id="smile-sub-challenge" class="sub-panel">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">30 秒憋笑挑战 · 实时破功心电图</h2>
+              <p class="card-desc">死盯嘴角与苹果肌！微动超过警戒线立刻抓拍破功瞬间</p>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-coral" id="challengeStartBtn" type="button">▶️ 开启摄像头并开始挑战</button>
+              <button class="btn btn-sm" id="challengeStopBtn" type="button" disabled>⏹️ 停止</button>
+            </div>
+          </div>
+
+          <div class="challenge-stage">
+            <video id="challengeVideo" autoplay playsinline muted></video>
+            <div class="challenge-hud">
+              <div class="hud-pill" id="challengeTimer">⏱️ 30.0s</div>
+              <div class="hud-pill" id="challengeMeterText">波动值 0 / 100</div>
+            </div>
+          </div>
+
+          <div class="joke-banner" id="jokeBanner">点上方按钮开启挑战，系统会轮播冷笑话，敢不敢坚持 30 秒不破功？</div>
+
+          <div style="margin-top: 12px;">
+            <div class="canvas-frame">
+              <canvas id="laughEcgCanvas" width="680" height="128"></canvas>
+            </div>
+          </div>
+
+          <div id="challengeResultBox" style="margin-top: 14px; display: none;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: MIRROR TRIPTYCH ==================== -->
+    <section id="panel-mirror" class="panel">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">全左脸 vs 全右脸照妖镜 + 最佳上镜角度</h2>
+            <p class="card-desc">自动拉正头部倾斜，中线羽化无缝拼接三联图，发现你最上镜的一侧</p>
+          </div>
+          <div class="btn-row">
+            <label class="btn btn-primary btn-sm">
+              📁 上传正脸照
+              <input type="file" accept="image/*" id="mirrorFile" hidden />
+            </label>
+            <button class="btn btn-sm" id="mirrorCamBtn" type="button">📷 拍照</button>
+            <button class="btn btn-sm" id="mirrorExportBtn" type="button" disabled>🖼️ 导出三联海报</button>
+          </div>
+        </div>
+
+        <div class="sample-strip" style="margin-bottom: 14px;">
+          <span class="sample-strip-label">示例秒测：</span>
+          <button class="sample-chip" data-mirror-sample="./samples/person_a_1.jpg" type="button">
+            <img src="./samples/person_a_1.jpg" alt="示例A" />示例 A
+          </button>
+          <button class="sample-chip" data-mirror-sample="./samples/person_b_1.jpg" type="button">
+            <img src="./samples/person_b_1.jpg" alt="示例B" />示例 B
+          </button>
+          <button class="sample-chip" data-mirror-sample="./samples/person_c_1.jpg" type="button">
+            <img src="./samples/person_c_1.jpg" alt="示例C" />示例 C
+          </button>
+        </div>
+
+        <div class="canvas-frame">
+          <canvas id="mirrorCanvas" width="940" height="360"></canvas>
+        </div>
+
+        <div id="mirrorResultArea" style="margin-top: 14px;">
+          <div class="result-placeholder">上传或选择一张正脸照，生成你的「全左脸｜真实的你｜全右脸」对照图</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: ESSENTIAL FACE COMPARISON ==================== -->
+    <section id="panel-compare" class="panel">
+      <div class="sub-tabs">
+        <button class="sub-tab-btn active" data-cmp-sub="personal" type="button">📈 个人前后变化</button>
+        <button class="sub-tab-btn" data-cmp-sub="couple" type="button">💞 双人夫妻相</button>
+        <button class="sub-tab-btn" data-cmp-sub="trend" type="button">⏳ 越来越像了吗（4 图）</button>
+      </div>
+
+      <!-- 2-Photo Mode (personal / couple) -->
+      <div id="cmp-mode-pair" class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title" id="cmpPairTitle">跨角度跨表情 · 个人面部变化对比</h2>
+            <p class="card-desc" id="cmpPairDesc">3D 颅骨刚体对齐 + 52 维表情去偏 + 正面化上中脸纹理，看清最本质的结构变化</p>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" id="cmpRunPairBtn" type="button" disabled>🔬 开始分析对比</button>
+            <button class="btn btn-sm" id="cmpExportBtn" type="button" disabled>🖼️ 导出海报卡</button>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="photo-slot" id="cmpSlotA">
+            <div class="slot-label">
+              <span id="cmpLabelA">以前的照片</span>
+              <span class="slot-tag">图 A · 青色线框</span>
+            </div>
+            <div class="slot-preview" id="cmpPreviewA">
+              <div class="slot-empty"><span class="icon">🟦</span>上传或拍摄图 A</div>
+            </div>
+            <div class="btn-row">
+              <label class="btn btn-sm">📁 上传<input type="file" accept="image/*" id="cmpFileA" hidden /></label>
+              <button class="btn btn-sm" data-cmp-cam="A" type="button">📷 拍照</button>
+            </div>
+          </div>
+
+          <div class="photo-slot accent-b" id="cmpSlotB">
+            <div class="slot-label">
+              <span id="cmpLabelB">现在的照片</span>
+              <span class="slot-tag b">图 B · 珊瑚线框</span>
+            </div>
+            <div class="slot-preview" id="cmpPreviewB">
+              <div class="slot-empty"><span class="icon">🟥</span>上传或拍摄图 B</div>
+            </div>
+            <div class="btn-row">
+              <label class="btn btn-sm">📁 上传<input type="file" accept="image/*" id="cmpFileB" hidden /></label>
+              <button class="btn btn-sm" data-cmp-cam="B" type="button">📷 拍照</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="sample-strip" id="cmpSampleBar">
+          <span class="sample-strip-label">一键示例：</span>
+          <button class="sample-chip" data-pair-preset="same" type="button">同人·不同表情角度（A1 vs A2）</button>
+          <button class="sample-chip" data-pair-preset="diff" type="button">不同两人（A1 vs C1）</button>
+          <button class="sample-chip" data-pair-preset="ab" type="button">不同两人（A1 vs B1）</button>
+        </div>
+      </div>
+
+      <!-- 4-Photo Trend Mode ("越来越像了吗") -->
+      <div id="cmp-mode-trend" class="card" style="display: none;">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">越来越像了吗 · 双时期升温对比</h2>
+            <p class="card-desc">分别上传「早一点」和「最近」两人的单人照，自动剥离角度与表情变化，看相似度是否升高</p>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" id="trendRunBtn" type="button" disabled>⏳ 计算升温趋势</button>
+            <button class="btn btn-sm" id="trendSampleBtn" type="button">✨ 载入示例 4 图</button>
+          </div>
+        </div>
+
+        <div class="grid-4">
+          <div class="photo-slot" id="trendSlotT1A">
+            <div class="slot-label"><span>早期 · TA1</span><span class="slot-tag">早期</span></div>
+            <div class="slot-preview" id="trendPreviewT1A"><div class="slot-empty"><span class="icon">1️⃣</span>早期 A</div></div>
+            <div class="btn-row">
+              <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT1A" hidden /></label>
+              <button class="btn btn-sm" data-trend-cam="T1A" type="button">拍照</button>
+            </div>
+          </div>
+          <div class="photo-slot accent-b" id="trendSlotT1B">
+            <div class="slot-label"><span>早期 · TA2</span><span class="slot-tag b">早期</span></div>
+            <div class="slot-preview" id="trendPreviewT1B"><div class="slot-empty"><span class="icon">2️⃣</span>早期 B</div></div>
+            <div class="btn-row">
+              <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT1B" hidden /></label>
+              <button class="btn btn-sm" data-trend-cam="T1B" type="button">拍照</button>
+            </div>
+          </div>
+          <div class="photo-slot" id="trendSlotT2A">
+            <div class="slot-label"><span>最近 · TA1</span><span class="slot-tag">近期</span></div>
+            <div class="slot-preview" id="trendPreviewT2A"><div class="slot-empty"><span class="icon">3️⃣</span>近期 A</div></div>
+            <div class="btn-row">
+              <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT2A" hidden /></label>
+              <button class="btn btn-sm" data-trend-cam="T2A" type="button">拍照</button>
+            </div>
+          </div>
+          <div class="photo-slot accent-b" id="trendSlotT2B">
+            <div class="slot-label"><span>最近 · TA2</span><span class="slot-tag b">近期</span></div>
+            <div class="slot-preview" id="trendPreviewT2B"><div class="slot-empty"><span class="icon">4️⃣</span>近期 B</div></div>
+            <div class="btn-row">
+              <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT2B" hidden /></label>
+              <button class="btn btn-sm" data-trend-cam="T2B" type="button">拍照</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Comparison Result Card -->
+      <div class="card" id="cmpResultCard" style="display: none;">
+        <div id="cmpResultContent"></div>
+      </div>
+    </section>
+
+    <footer class="footer-note">
+      颜趣 FaceLab · 所有视觉推理均在你自己的浏览器中本地完成，零照片上传 · 仅供娱乐与日常记录，非医疗器械<br />
+      <a href="https://github.com/Ywaiiii/FaceLab" target="_blank" rel="noopener">GitHub 开源仓库</a>
+    </footer>
+  </div>
+
+  <!-- Camera Capture Modal -->
+  <div class="modal-backdrop" id="camModal">
+    <div class="modal-box">
+      <div class="card-head" style="margin-bottom: 0;">
+        <div>
+          <h3 class="card-title" id="camModalTitle">摄像头拍照</h3>
+          <p class="card-desc">脸部对齐虚线椭圆、保持光线均匀，点「3秒倒计时拍照」即可</p>
+        </div>
+        <button class="btn btn-sm" id="camCloseBtn" type="button">✕ 关闭</button>
+      </div>
+      <div class="modal-video-wrap">
+        <video id="camVideo" autoplay playsinline muted></video>
+        <div class="modal-oval"></div>
+        <div class="modal-countdown" id="camCountdown"></div>
+      </div>
+      <div class="btn-row" style="justify-content: flex-end;">
+        <button class="btn btn-sm" id="camSnapNowBtn" type="button">⚡ 立即抓拍</button>
+        <button class="btn btn-primary btn-sm" id="camCountdownBtn" type="button">⏱️ 3 秒倒计时拍</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

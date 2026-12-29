@@ -52,20 +52,20 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <h2 class="card-title">上传或拍摄一张笑脸照</h2>
-                <p class="card-desc">基于杜氏微笑原理，拆解嘴角与眼周/苹果肌协同发力</p>
+                <h2 class="card-title">单人照 / 多人合照 · 一键揪出假笑担当</h2>
+                <p class="card-desc">自动识别 1–12 张人脸：单人出深度报告，合照自动框出「假笑嫌疑王」与全员榜单</p>
               </div>
             </div>
             <div class="photo-slot" id="smileSlot">
-              <div class="slot-preview" id="smilePreview">
+              <div class="slot-preview wide-preview" id="smilePreview">
                 <div class="slot-empty">
                   <span class="icon">🙂</span>
-                  上传照片、开摄像头拍一张，或点下方示例图秒测
+                  上传单人笑脸或多人合照、拍照，或点下方示例秒测
                 </div>
               </div>
               <div class="btn-row">
                 <label class="btn btn-primary btn-sm">
-                  📁 上传照片
+                  📁 上传单人 / 合照
                   <input type="file" accept="image/*" id="smileFile" hidden />
                 </label>
                 <button class="btn btn-sm" id="smileCamBtn" type="button">📷 拍照</button>
@@ -73,6 +73,9 @@
             </div>
             <div class="sample-strip">
               <span class="sample-strip-label">示例秒测：</span>
+              <button class="sample-chip" data-smile-sample="./samples/group_smile.jpg" type="button">
+                <img src="./samples/group_smile.jpg" alt="3人合照" />👥 3人合照抓假笑
+              </button>
               <button class="sample-chip" data-smile-sample="./samples/person_a_2.jpg" type="button">
                 <img src="./samples/person_a_2.jpg" alt="露齿大笑" />露齿大笑
               </button>
@@ -181,7 +184,7 @@
       <div class="sub-tabs">
         <button class="sub-tab-btn active" data-cmp-sub="personal" type="button">📈 个人前后变化</button>
         <button class="sub-tab-btn" data-cmp-sub="couple" type="button">💞 双人夫妻相</button>
-        <button class="sub-tab-btn" data-cmp-sub="trend" type="button">⏳ 越来越像了吗（4 图）</button>
+        <button class="sub-tab-btn" data-cmp-sub="trend" type="button">⏳ 越来越像了吗</button>
       </div>
 
       <!-- 2-Photo Mode (personal / couple) -->
@@ -235,51 +238,105 @@
         </div>
       </div>
 
-      <!-- 4-Photo Trend Mode ("越来越像了吗") -->
+      <!-- Trend Mode ("越来越像了吗": supports 4 solo photos OR 2 group photos) -->
       <div id="cmp-mode-trend" class="card" style="display: none;">
         <div class="card-head">
           <div>
             <h2 class="card-title">越来越像了吗 · 双时期升温对比</h2>
-            <p class="card-desc">分别上传「早一点」和「最近」两人的单人照，自动剥离角度与表情变化，看相似度是否升高</p>
+            <p class="card-desc">支持「4 张单人照」或「2 张合照对比」，自动剥离角度、表情及合照换位影响</p>
           </div>
           <div class="btn-row">
             <button class="btn btn-primary btn-sm" id="trendRunBtn" type="button" disabled>⏳ 计算升温趋势</button>
-            <button class="btn btn-sm" id="trendSampleBtn" type="button">✨ 载入示例 4 图</button>
+            <button class="btn btn-sm" id="trendExportBtn" type="button" disabled>🖼️ 导出升温海报</button>
           </div>
         </div>
 
-        <div class="grid-4">
-          <div class="photo-slot" id="trendSlotT1A">
-            <div class="slot-label"><span>早期 · TA1</span><span class="slot-tag">早期</span></div>
-            <div class="slot-preview" id="trendPreviewT1A"><div class="slot-empty"><span class="icon">1️⃣</span>早期 A</div></div>
-            <div class="btn-row">
-              <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT1A" hidden /></label>
-              <button class="btn btn-sm" data-trend-cam="T1A" type="button">拍照</button>
+        <div class="sub-tabs" style="margin-bottom: 14px;">
+          <button class="sub-tab-btn active" data-trend-type="single" type="button">🖼️ 4 张单人照</button>
+          <button class="sub-tab-btn" data-trend-type="group" type="button">👫 2 张合照对比（新）</button>
+        </div>
+
+        <!-- Trend Sub-mode A: 4 Solo Photos -->
+        <div id="trendSingleWrap">
+          <div class="btn-row" style="margin-bottom: 10px;">
+            <button class="btn btn-sm" id="trendSampleBtn" type="button">✨ 载入示例 4 图</button>
+          </div>
+          <div class="grid-4">
+            <div class="photo-slot" id="trendSlotT1A">
+              <div class="slot-label"><span>早期 · TA1</span><span class="slot-tag">早期</span></div>
+              <div class="slot-preview" id="trendPreviewT1A"><div class="slot-empty"><span class="icon">1️⃣</span>早期 A</div></div>
+              <div class="btn-row">
+                <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT1A" hidden /></label>
+                <button class="btn btn-sm" data-trend-cam="T1A" type="button">拍照</button>
+              </div>
+            </div>
+            <div class="photo-slot accent-b" id="trendSlotT1B">
+              <div class="slot-label"><span>早期 · TA2</span><span class="slot-tag b">早期</span></div>
+              <div class="slot-preview" id="trendPreviewT1B"><div class="slot-empty"><span class="icon">2️⃣</span>早期 B</div></div>
+              <div class="btn-row">
+                <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT1B" hidden /></label>
+                <button class="btn btn-sm" data-trend-cam="T1B" type="button">拍照</button>
+              </div>
+            </div>
+            <div class="photo-slot" id="trendSlotT2A">
+              <div class="slot-label"><span>最近 · TA1</span><span class="slot-tag">近期</span></div>
+              <div class="slot-preview" id="trendPreviewT2A"><div class="slot-empty"><span class="icon">3️⃣</span>近期 A</div></div>
+              <div class="btn-row">
+                <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT2A" hidden /></label>
+                <button class="btn btn-sm" data-trend-cam="T2A" type="button">拍照</button>
+              </div>
+            </div>
+            <div class="photo-slot accent-b" id="trendSlotT2B">
+              <div class="slot-label"><span>最近 · TA2</span><span class="slot-tag b">近期</span></div>
+              <div class="slot-preview" id="trendPreviewT2B"><div class="slot-empty"><span class="icon">4️⃣</span>近期 B</div></div>
+              <div class="btn-row">
+                <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT2B" hidden /></label>
+                <button class="btn btn-sm" data-trend-cam="T2B" type="button">拍照</button>
+              </div>
             </div>
           </div>
-          <div class="photo-slot accent-b" id="trendSlotT1B">
-            <div class="slot-label"><span>早期 · TA2</span><span class="slot-tag b">早期</span></div>
-            <div class="slot-preview" id="trendPreviewT1B"><div class="slot-empty"><span class="icon">2️⃣</span>早期 B</div></div>
-            <div class="btn-row">
-              <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT1B" hidden /></label>
-              <button class="btn btn-sm" data-trend-cam="T1B" type="button">拍照</button>
+        </div>
+
+        <!-- Trend Sub-mode B: 2 Group Photos -->
+        <div id="trendGroupWrap" style="display: none;">
+          <div class="btn-row" style="margin-bottom: 10px;">
+            <button class="btn btn-sm" id="trendGroupSampleBtn" type="button">✨ 载入示例双时期合照（含换位测试）</button>
+          </div>
+          <div class="grid-2">
+            <div class="photo-slot" id="trendGroupSlotEarly">
+              <div class="slot-label">
+                <span>早期双人合照</span>
+                <span class="slot-tag">时期 1</span>
+              </div>
+              <div class="slot-preview wide-preview" id="trendGroupPreviewEarly">
+                <div class="slot-empty"><span class="icon">👫</span>上传以前两人的合照（支持多人合照点选2人）</div>
+              </div>
+              <div class="face-pick-strip" id="trendGroupFacesEarly"></div>
+              <div class="btn-row">
+                <label class="btn btn-sm">📁 上传早期合照<input type="file" accept="image/*" id="trendGroupFileEarly" hidden /></label>
+                <button class="btn btn-sm" data-trend-group-cam="early" type="button">📷 拍照</button>
+              </div>
+            </div>
+
+            <div class="photo-slot accent-b" id="trendGroupSlotRecent">
+              <div class="slot-label">
+                <span>近期双人合照</span>
+                <span class="slot-tag b">时期 2</span>
+              </div>
+              <div class="slot-preview wide-preview" id="trendGroupPreviewRecent">
+                <div class="slot-empty"><span class="icon">💑</span>上传最近两人的合照（换了左右站位也能自动对齐）</div>
+              </div>
+              <div class="face-pick-strip" id="trendGroupFacesRecent"></div>
+              <div class="btn-row">
+                <label class="btn btn-sm">📁 上传近期合照<input type="file" accept="image/*" id="trendGroupFileRecent" hidden /></label>
+                <button class="btn btn-sm" data-trend-group-cam="recent" type="button">📷 拍照</button>
+              </div>
             </div>
           </div>
-          <div class="photo-slot" id="trendSlotT2A">
-            <div class="slot-label"><span>最近 · TA1</span><span class="slot-tag">近期</span></div>
-            <div class="slot-preview" id="trendPreviewT2A"><div class="slot-empty"><span class="icon">3️⃣</span>近期 A</div></div>
-            <div class="btn-row">
-              <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT2A" hidden /></label>
-              <button class="btn btn-sm" data-trend-cam="T2A" type="button">拍照</button>
-            </div>
-          </div>
-          <div class="photo-slot accent-b" id="trendSlotT2B">
-            <div class="slot-label"><span>最近 · TA2</span><span class="slot-tag b">近期</span></div>
-            <div class="slot-preview" id="trendPreviewT2B"><div class="slot-empty"><span class="icon">4️⃣</span>近期 B</div></div>
-            <div class="btn-row">
-              <label class="btn btn-sm">上传<input type="file" accept="image/*" id="trendFileT2B" hidden /></label>
-              <button class="btn btn-sm" data-trend-cam="T2B" type="button">拍照</button>
-            </div>
+
+          <div id="trendPairBar" class="trend-pair-bar" style="display: none;">
+            <span id="trendPairStatus">✅ 已自动对齐两位主角</span>
+            <button class="btn btn-sm" id="trendSwapPairBtn" type="button">⇄ 手动对调左右配对</button>
           </div>
         </div>
       </div>

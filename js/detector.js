@@ -6,6 +6,7 @@ const MODEL_PATH = "./vendor/mediapipe/face_landmarker.task";
 
 let _visionPromise = null;
 let _imageLandmarker = null;
+let _multiFaceLandmarker = null;
 let _videoLandmarker = null;
 
 async function getVision() {
@@ -15,7 +16,7 @@ async function getVision() {
   return _visionPromise;
 }
 
-async function createLandmarker(runningMode) {
+async function createLandmarker(runningMode, numFaces = 1) {
   const vision = await getVision();
   const baseOptions = {
     modelAssetPath: MODEL_PATH,
@@ -25,7 +26,7 @@ async function createLandmarker(runningMode) {
     return await FaceLandmarker.createFromOptions(vision, {
       baseOptions,
       runningMode,
-      numFaces: 1,
+      numFaces,
       outputFaceBlendshapes: true,
       outputFacialTransformationMatrixes: true,
     });
@@ -37,7 +38,7 @@ async function createLandmarker(runningMode) {
         delegate: "CPU",
       },
       runningMode,
-      numFaces: 1,
+      numFaces,
       outputFaceBlendshapes: true,
       outputFacialTransformationMatrixes: true,
     });
@@ -46,27 +47,71 @@ async function createLandmarker(runningMode) {
 
 export async function ensureImageLandmarker() {
   if (!_imageLandmarker) {
-    _imageLandmarker = await createLandmarker("IMAGE");
+    _imageLandmarker = await createLandmarker("IMAGE", 1);
   }
   return _imageLandmarker;
 }
 
+export async function ensureMultiFaceLandmarker() {
+  if (!_multiFaceLandmarker) {
+    _multiFaceLandmarker = await createLandmarker("IMAGE", 12);
+  }
+  return _multiFaceLandmarker;
+}
+
 export async function ensureVideoLandmarker() {
   if (!_videoLandmarker) {
-    _videoLandmarker = await createLandmarker("VIDEO");
+    _videoLandmarker = await createLandmarker("VIDEO", 1);
   }
   return _videoLandmarker;
 }
 
-function blendshapesToMap(faceBlendshapes) {
+function blendshapesToMap(faceBlendshapes, idx = 0) {
   const map = {};
-  if (!faceBlendshapes || !faceBlendshapes[0] || !faceBlendshapes[0].categories) {
+  if (!faceBlendshapes || !faceBlendshapes[idx] || !faceBlendshapes[idx].categories) {
     return map;
   }
-  for (const cat of faceBlendshapes[0].categories) {
+  for (const cat of faceBlendshapes[idx].categories) {
     map[cat.categoryName] = cat.score;
   }
   return map;
+}
+
+export function computeFaceBbox(landmarks, width, height) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const lm of landmarks) {
+    const px = lm.x * width;
+    const py = lm.y * height;
+    if (px < minX) minX = px;
+    if (py < minY) minY = py;
+    if (px > maxX) maxX = px;
+    if (py > maxY) maxY = py;
+  }
+  const w = Math.max(1, maxX - minX);
+  const h = Math.max(1, maxY - minY);
+  return {
+    x: minX,
+    y: minY,
+    w,
+    h,
+    cx: minX + w * 0.5,
+    cy: minY + h * 0.5,
+    area: w * h,
+  };
+}
+
+export function cropFaceAvatar(canvas, bbox, padRatio = 0.34, outSize = 180) {
+  const side = Math.max(bbox.w, bbox.h) * (1 + padRatio * 2);
+  const sx = bbox.cx - side * 0.5;
+  const sy = bbox.cy - side * 0.52;
+  const out = document.createElement("canvas");
+  out.width = outSize;
+  out.height = outSize;
+  const ctx = out.getContext("2d");
+  ctx.fillStyle = "#0a0f18";
+  ctx.fillRect(0, 0, outSize, outSize);
+  ctx.drawImage(canvas, sx, sy, side, side, 0, 0, outSize, outSize);
+  return out;
 }
 
 export async function detectImage(canvas) {
@@ -75,16 +120,40 @@ export async function detectImage(canvas) {
   if (!res.faceLandmarks || res.faceLandmarks.length === 0) {
     throw new Error("未检测到清晰人脸，请换一张正面、光线均匀的照片再试。");
   }
+  const landmarks = res.faceLandmarks[0];
   return {
-    landmarks: res.faceLandmarks[0],
-    blendshapesMap: blendshapesToMap(res.faceBlendshapes),
+    landmarks,
+    blendshapesMap: blendshapesToMap(res.faceBlendshapes, 0),
     matrix:
       res.facialTransformationMatrixes && res.facialTransformationMatrixes[0]
         ? res.facialTransformationMatrixes[0].data
         : null,
+    bbox: computeFaceBbox(landmarks, canvas.width, canvas.height),
     width: canvas.width,
     height: canvas.height,
   };
+}
+
+export async function detectAllFaces(canvas) {
+  const lm = await ensureMultiFaceLandmarker();
+  const res = lm.detect(canvas);
+  if (!res.faceLandmarks || res.faceLandmarks.length === 0) {
+    throw new Error("未检测到清晰人脸，请换一张清晰正面照片再试。");
+  }
+  const faces = res.faceLandmarks.map((landmarks, idx) => ({
+    landmarks,
+    blendshapesMap: blendshapesToMap(res.faceBlendshapes, idx),
+    matrix:
+      res.facialTransformationMatrixes && res.facialTransformationMatrixes[idx]
+        ? res.facialTransformationMatrixes[idx].data
+        : null,
+    bbox: computeFaceBbox(landmarks, canvas.width, canvas.height),
+    width: canvas.width,
+    height: canvas.height,
+  }));
+  // Sort left-to-right for intuitive numbering (#1, #2, #3...)
+  faces.sort((a, b) => a.bbox.cx - b.bbox.cx);
+  return faces;
 }
 
 export function detectVideoFrame(videoEl, timestampMs) {
@@ -95,7 +164,7 @@ export function detectVideoFrame(videoEl, timestampMs) {
   }
   return {
     landmarks: res.faceLandmarks[0],
-    blendshapesMap: blendshapesToMap(res.faceBlendshapes),
+    blendshapesMap: blendshapesToMap(res.faceBlendshapes, 0),
     width: videoEl.videoWidth,
     height: videoEl.videoHeight,
   };

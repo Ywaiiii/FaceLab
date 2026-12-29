@@ -404,3 +404,144 @@ export function exportReportPoster({
   link.href = canvas.toDataURL("image/png");
   link.click();
 }
+
+
+/**
+ * Draw annotated group photo for multi-person fake-smile detection.
+ */
+export function drawGroupSmileOverlay(canvas, sourceCanvas, scoredFaces, highlightIdx = -1) {
+  const W = sourceCanvas.width;
+  const H = sourceCanvas.height;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(sourceCanvas, 0, 0);
+
+  const scale = Math.max(0.85, Math.min(1.6, W / 720));
+
+  scoredFaces.forEach((item, idx) => {
+    const { bbox, result, isFakeKing, isRealKing } = item;
+    const padX = bbox.w * 0.14;
+    const padY = bbox.h * 0.18;
+    const x = Math.max(4, bbox.x - padX);
+    const y = Math.max(4, bbox.y - padY);
+    const w = Math.min(W - x - 4, bbox.w + padX * 2);
+    const h = Math.min(H - y - 4, bbox.h + padY * 2);
+
+    const isHighlighted = idx === highlightIdx;
+    const color = isFakeKing
+      ? "#fb7185"
+      : isRealKing
+        ? "#34d399"
+        : result.politeSmileScore >= 38
+          ? "#fbbf24"
+          : "#22d3ee";
+
+    ctx.save();
+    if (isHighlighted) {
+      ctx.shadowColor = "#ffffff";
+      ctx.shadowBlur = 18 * scale;
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = Math.round(6 * scale);
+      roundRect(ctx, x - 3, y - 3, w + 6, h + 6, Math.round(14 * scale));
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.round((isFakeKing || isRealKing || isHighlighted ? 4 : 2.8) * scale);
+    roundRect(ctx, x, y, w, h, Math.round(12 * scale));
+    ctx.stroke();
+
+    // Label pill
+    const tagText = isFakeKing
+      ? `#${idx + 1} 👑 假笑嫌疑王`
+      : isRealKing
+        ? `#${idx + 1} ☀️ 最真笑`
+        : `#${idx + 1} 营业 ${result.politeSmileScore}%`;
+
+    const fontSize = Math.round(15 * scale);
+    ctx.font = `800 ${fontSize}px 'PingFang SC','Microsoft YaHei',sans-serif`;
+    const tw = ctx.measureText(tagText).width;
+    const pillW = tw + Math.round(18 * scale);
+    const pillH = Math.round(28 * scale);
+    const pillX = Math.max(4, Math.min(W - pillW - 4, x));
+    const pillY = y >= pillH + 8 ? y - pillH - 6 : y + 6;
+
+    ctx.fillStyle = "rgba(8, 13, 22, 0.88)";
+    roundRect(ctx, pillX, pillY, pillW, pillH, Math.round(8 * scale));
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1.5, 2 * scale);
+    roundRect(ctx, pillX, pillY, pillW, pillH, Math.round(8 * scale));
+    ctx.stroke();
+
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.fillText(tagText, pillX + Math.round(9 * scale), pillY + pillH * 0.52);
+    ctx.restore();
+  });
+}
+
+/**
+ * Draw annotated group photo for Tab 3 2-group-photo couple trend comparison.
+ */
+export function drawGroupSelectionOverlay(canvas, sourceCanvas, faces, selectedIndices = [0, 1], labels = ["TA1", "TA2"]) {
+  const W = sourceCanvas.width;
+  const H = sourceCanvas.height;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(sourceCanvas, 0, 0);
+
+  const scale = Math.max(0.85, Math.min(1.5, W / 720));
+
+  faces.forEach((f, idx) => {
+    const { bbox } = f;
+    const padX = bbox.w * 0.14;
+    const padY = bbox.h * 0.18;
+    const x = Math.max(4, bbox.x - padX);
+    const y = Math.max(4, bbox.y - padY);
+    const w = Math.min(W - x - 4, bbox.w + padX * 2);
+    const h = Math.min(H - y - 4, bbox.h + padY * 2);
+
+    const selSlot = selectedIndices.indexOf(idx);
+    const isSel = selSlot !== -1;
+    const roleLabel = isSel ? labels[selSlot] : "";
+    const color = !isSel
+      ? "rgba(148,163,184,0.65)"
+      : roleLabel === "TA2"
+        ? "#fb7185"
+        : "#22d3ee";
+
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.round((isSel ? 4 : 2) * scale);
+    if (!isSel) ctx.setLineDash([6, 4]);
+    roundRect(ctx, x, y, w, h, Math.round(12 * scale));
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const tagText = isSel ? `#${idx + 1} ${labels[selSlot]}` : `#${idx + 1}`;
+    const fontSize = Math.round(15 * scale);
+    ctx.font = `800 ${fontSize}px 'PingFang SC','Microsoft YaHei',sans-serif`;
+    const tw = ctx.measureText(tagText).width;
+    const pillW = tw + Math.round(16 * scale);
+    const pillH = Math.round(26 * scale);
+    const pillX = Math.max(4, Math.min(W - pillW - 4, x));
+    const pillY = y >= pillH + 6 ? y - pillH - 5 : y + 6;
+
+    ctx.fillStyle = "rgba(8, 13, 22, 0.88)";
+    roundRect(ctx, pillX, pillY, pillW, pillH, Math.round(7 * scale));
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    roundRect(ctx, pillX, pillY, pillW, pillH, Math.round(7 * scale));
+    ctx.stroke();
+
+    ctx.fillStyle = isSel ? color : "#cbd5e1";
+    ctx.textBaseline = "middle";
+    ctx.fillText(tagText, pillX + Math.round(8 * scale), pillY + pillH * 0.52);
+    ctx.restore();
+  });
+}

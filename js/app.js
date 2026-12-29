@@ -3,6 +3,8 @@ import {
   ensureImageLandmarker,
   ensureVideoLandmarker,
   detectImage,
+  detectAllFaces,
+  cropFaceAvatar,
   detectVideoFrame,
   loadImageToCanvas,
 } from "./detector.js";
@@ -17,11 +19,14 @@ import {
 import {
   ensureIdentityNet,
   computeIdentityDescriptor,
+  compareIdentityDescriptors,
 } from "./identityNet.js";
 import {
   drawWireframeOverlay,
   drawMirrorTriptych,
   drawLaughEcg,
+  drawGroupSmileOverlay,
+  drawGroupSelectionOverlay,
   exportReportPoster,
 } from "./renderers.js";
 
@@ -42,9 +47,13 @@ const state = {
   smileSub: "judge",
   cmpMode: "personal",
 
-  // Tab 1A Smile Judge
+  // Tab 1A Smile Judge (single + group unified)
   smileCanvas: null,
+  smileMode: "single",
   smileResult: null,
+  smileGroupItems: [],
+  smileGroupAnnotated: null,
+  smileHighlightIdx: -1,
 
   // Tab 1B Laugh Challenge
   challengeStream: null,
@@ -68,8 +77,12 @@ const state = {
   pairB: null,
   lastPairCompare: null,
 
-  // Tab 3 Trend (4 photos)
+  // Tab 3 Trend (4 solo photos OR 2 group photos)
+  trendType: "single", // 'single' | 'group'
   trend: { T1A: null, T1B: null, T2A: null, T2B: null },
+  trendGroup: { early: null, recent: null }, // { canvas, faces: [{det, model, avatar, bbox}], selected: [i0, i1] }
+  trendGroupSwapped: false,
+  trendGroupAutoSwapped: false,
   lastTrendResult: null,
 
   // Camera modal
@@ -232,70 +245,239 @@ function initTabs() {
       if (!isTrend && state.pairA && state.pairB) {
         runPairComparison();
       }
+      if (isTrend) {
+        syncTrendRunButton();
+      }
+    });
+  });
+
+  $$("[data-trend-type]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const t = btn.dataset.trendType;
+      state.trendType = t;
+      $$("[data-trend-type]").forEach((b) => b.classList.toggle("active", b === btn));
+      $("#trendSingleWrap").style.display = t === "single" ? "block" : "none";
+      $("#trendGroupWrap").style.display = t === "group" ? "block" : "none";
+      $("#cmpResultCard").style.display = "none";
+      syncTrendRunButton();
+      if (t === "group" && state.trendGroup.early && state.trendGroup.recent) {
+        applyTrendGroupAndCompare(false);
+      } else if (t === "single" && ["T1A", "T1B", "T2A", "T2B"].every((k) => Boolean(state.trend[k]))) {
+        runTrendComparison();
+      }
     });
   });
 }
 
-// ==================== TAB 1A: SMILE JUDGE ====================
+// ==================== TAB 1A: SMILE JUDGE (SINGLE + GROUP UNIFIED) ====================
+function renderGroupSmileResult(sourceCanvas, items) {
+  const area = $("#smileResultArea");
+  const fakeKing = items.find((it) => it.isFakeKing) || items[0];
+  const realKing = items.find((it) => it.isRealKing) || items[0];
+
+  // Draw annotated group image into left preview & store copy for export
+  const annotated = document.createElement("canvas");
+  drawGroupSmileOverlay(annotated, sourceCanvas, items, state.smileHighlightIdx);
+  state.smileGroupAnnotated = annotated;
+  renderPreviewCanvas(
+    $("#smilePreview"),
+    annotated,
+    `共检测到 ${items.length} 人 · 点击右侧成员可高亮定位`
+  );
+
+  const ranked = [...items].sort((a, b) => {
+    if (b.result.politeSmileScore !== a.result.politeSmileScore) {
+      return b.result.politeSmileScore - a.result.politeSmileScore;
+    }
+    return a.result.realSmileScore - b.result.realSmileScore;
+  });
+
+  area.innerHTML = `
+    <div class="debias-note">👥 已自动开启【合照抓假笑模式】：共识别出 <strong>${items.length} 张人脸</strong>，按「职场营业指数」从高到低排雷！</div>
+
+    <div class="spotlight-grid">
+      <div class="spotlight-card">
+        <div class="face-avatar" id="spotFakeAvatar"></div>
+        <div class="spotlight-body">
+          <div class="spotlight-title">👑 本场假笑嫌疑王 · #${fakeKing.idx + 1}</div>
+          <div class="spotlight-score" style="color:var(--coral);">营业 ${fakeKing.result.politeSmileScore}%</div>
+          <div class="spotlight-sub">${escapeHtml(fakeKing.result.badge)} · 眼神 ${fakeKing.result.eyeCheekScore}</div>
+        </div>
+      </div>
+      <div class="spotlight-card real">
+        <div class="face-avatar" id="spotRealAvatar"></div>
+        <div class="spotlight-body">
+          <div class="spotlight-title">☀️ 本场最走心真笑 · #${realKing.idx + 1}</div>
+          <div class="spotlight-score" style="color:var(--mint);">真笑 ${realKing.result.realSmileScore} 分</div>
+          <div class="spotlight-sub">${escapeHtml(realKing.result.badge)} · 眼神 ${realKing.result.eyeCheekScore}</div>
+        </div>
+      </div>
+    </div>
+
+    <div style="font-size:12.5px;font-weight:700;color:var(--text-muted);margin-bottom:8px;">全员假笑排雷榜（点击人物在合照中高亮）</div>
+    <div class="group-rank-list" id="groupRankList"></div>
+  `;
+
+  const mountAvatar = (host, avCanvas) => {
+    const c = document.createElement("canvas");
+    c.width = avCanvas.width;
+    c.height = avCanvas.height;
+    c.getContext("2d").drawImage(avCanvas, 0, 0);
+    host.appendChild(c);
+  };
+  mountAvatar($("#spotFakeAvatar"), fakeKing.avatar);
+  mountAvatar($("#spotRealAvatar"), realKing.avatar);
+
+  const listEl = $("#groupRankList");
+  ranked.forEach((it, rankIdx) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className =
+      "group-member-row" +
+      (it.isFakeKing ? " fake-king" : "") +
+      (state.smileHighlightIdx === it.idx ? " selected" : "");
+
+    const avWrap = document.createElement("div");
+    avWrap.className = "face-avatar";
+    avWrap.style.width = "46px";
+    avWrap.style.height = "46px";
+    mountAvatar(avWrap, it.avatar);
+
+    const tag = it.isFakeKing
+      ? `<span class="badge coral" style="padding:2px 8px;font-size:11px;">👑 假笑王</span>`
+      : it.isRealKing
+        ? `<span class="badge mint" style="padding:2px 8px;font-size:11px;">☀️ 最真笑</span>`
+        : `<span class="badge" style="padding:2px 8px;font-size:11px;">${escapeHtml(it.result.badge)}</span>`;
+
+    const info = document.createElement("div");
+    info.className = "group-member-info";
+    info.innerHTML = `
+      <div class="group-member-head">
+        <strong>No.${rankIdx + 1} · 人物 #${it.idx + 1}</strong>
+        ${tag}
+      </div>
+      <div class="group-mini-stats">
+        <span>营业 <strong style="color:var(--coral);">${it.result.politeSmileScore}%</strong></span>
+        <span>真笑 <strong style="color:var(--mint);">${it.result.realSmileScore}</strong></span>
+        <span>眼神 <strong>${it.result.eyeCheekScore}</strong></span>
+        <span>嘴角 <strong>${it.result.mouthScore}</strong></span>
+      </div>
+    `;
+
+    row.appendChild(avWrap);
+    row.appendChild(info);
+    row.addEventListener("click", () => {
+      state.smileHighlightIdx = state.smileHighlightIdx === it.idx ? -1 : it.idx;
+      renderGroupSmileResult(sourceCanvas, items);
+    });
+    listEl.appendChild(row);
+  });
+}
+
 async function handleSmileInput(fileOrUrl) {
   const area = $("#smileResultArea");
-  area.innerHTML = `<div class="result-placeholder">正在本地分析面部 52 维肌肉信号...</div>`;
+  area.innerHTML = `<div class="result-placeholder">正在本地扫描人脸（支持单人 &amp; 最多 12 人合照）...</div>`;
   try {
     const canvas = fileOrUrl instanceof HTMLCanvasElement
       ? fileOrUrl
-      : await loadImageToCanvas(fileOrUrl, 960);
+      : await loadImageToCanvas(fileOrUrl, 1280);
     state.smileCanvas = canvas;
+    state.smileHighlightIdx = -1;
     $("#smileSlot").classList.add("has-image");
     renderPreviewCanvas($("#smilePreview"), canvas);
 
-    const det = await detectImage(canvas);
-    const res = analyzeSmile(det);
-    state.smileResult = res;
+    const faces = await detectAllFaces(canvas);
     $("#smileExportBtn").disabled = false;
 
-    const toneClass = res.badgeTone || "cyan";
-    area.innerHTML = `
-      <div class="hero-score-box">
-        <div>
-          <div style="font-size:12px;color:var(--text-muted);font-weight:600;">真笑含金量（杜氏微笑指数）</div>
-          <div><span class="hero-number">${res.realSmileScore}</span><span class="hero-unit">/ 100</span></div>
-        </div>
-        <div style="text-align:right;max-width:300px;">
-          <span class="badge ${toneClass}">${escapeHtml(res.badge)}</span>
-          <p class="verdict-text">${escapeHtml(res.verdict)}</p>
-        </div>
-      </div>
+    if (faces.length === 1) {
+      state.smileMode = "single";
+      state.smileGroupItems = [];
+      state.smileGroupAnnotated = null;
+      const res = analyzeSmile(faces[0]);
+      state.smileResult = res;
 
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="k-label">职场营业指数</div>
-          <div class="k-val" style="color:var(--coral);">${res.politeSmileScore}%</div>
+      const toneClass = res.badgeTone || "cyan";
+      area.innerHTML = `
+        <div class="hero-score-box">
+          <div>
+            <div style="font-size:12px;color:var(--text-muted);font-weight:600;">真笑含金量（杜氏微笑指数）</div>
+            <div><span class="hero-number">${res.realSmileScore}</span><span class="hero-unit">/ 100</span></div>
+          </div>
+          <div style="text-align:right;max-width:300px;">
+            <span class="badge ${toneClass}">${escapeHtml(res.badge)}</span>
+            <p class="verdict-text">${escapeHtml(res.verdict)}</p>
+          </div>
         </div>
-        <div class="kpi-card">
-          <div class="k-label">眼神诚实度</div>
-          <div class="k-val" style="color:var(--mint);">${res.eyeCheekScore}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="k-label">笑容对称度</div>
-          <div class="k-val" style="color:var(--cyan);">${res.symmetryScore}</div>
-        </div>
-      </div>
 
-      <div class="metric-list">
-        <div class="metric-row">
-          <div class="metric-row-head"><strong>嘴角提拉强度</strong><span>${res.mouthScore} / 100（左 ${res.smileL}% · 右 ${res.smileR}%）</span></div>
-          <div class="bar-track"><div class="bar-fill" style="width:${res.mouthScore}%"></div></div>
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="k-label">职场营业指数</div>
+            <div class="k-val" style="color:var(--coral);">${res.politeSmileScore}%</div>
+          </div>
+          <div class="kpi-card">
+            <div class="k-label">眼神诚实度</div>
+            <div class="k-val" style="color:var(--mint);">${res.eyeCheekScore}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="k-label">笑容对称度</div>
+            <div class="k-val" style="color:var(--cyan);">${res.symmetryScore}</div>
+          </div>
         </div>
-        <div class="metric-row">
-          <div class="metric-row-head"><strong>眼周 / 苹果肌发力（真笑关键）</strong><span>${res.eyeCheekScore} / 100</span></div>
-          <div class="bar-track"><div class="bar-fill mint" style="width:${res.eyeCheekScore}%"></div></div>
+
+        <div class="metric-list">
+          <div class="metric-row">
+            <div class="metric-row-head"><strong>嘴角提拉强度</strong><span>${res.mouthScore} / 100（左 ${res.smileL}% · 右 ${res.smileR}%）</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${res.mouthScore}%"></div></div>
+          </div>
+          <div class="metric-row">
+            <div class="metric-row-head"><strong>眼周 / 苹果肌发力（真笑关键）</strong><span>${res.eyeCheekScore} / 100</span></div>
+            <div class="bar-track"><div class="bar-fill mint" style="width:${res.eyeCheekScore}%"></div></div>
+          </div>
+          <div class="metric-row">
+            <div class="metric-row-head"><strong>嘴眼脱节度（营业感线索）</strong><span>${res.politeSmileScore} / 100</span></div>
+            <div class="bar-track"><div class="bar-fill coral" style="width:${res.politeSmileScore}%"></div></div>
+          </div>
         </div>
-        <div class="metric-row">
-          <div class="metric-row-head"><strong>嘴眼脱节度（营业感线索）</strong><span>${res.politeSmileScore} / 100</span></div>
-          <div class="bar-track"><div class="bar-fill coral" style="width:${res.politeSmileScore}%"></div></div>
-        </div>
-      </div>
-    `;
+      `;
+      return;
+    }
+
+    // Multi-face group mode (2..12 faces)
+    state.smileMode = "group";
+    const items = faces.map((f, idx) => ({
+      idx,
+      bbox: f.bbox,
+      result: analyzeSmile(f),
+      avatar: cropFaceAvatar(canvas, f.bbox, 0.34, 160),
+      isFakeKing: false,
+      isRealKing: false,
+    }));
+
+    // Pick Fake King (highest politeSmileScore; tie-break by mouth - eyeCheek)
+    let fakeIdx = 0;
+    for (let i = 1; i < items.length; i++) {
+      const a = items[i].result;
+      const b = items[fakeIdx].result;
+      const scoreA = a.politeSmileScore * 100 + (a.mouthScore - a.eyeCheekScore);
+      const scoreB = b.politeSmileScore * 100 + (b.mouthScore - b.eyeCheekScore);
+      if (scoreA > scoreB) fakeIdx = i;
+    }
+    items[fakeIdx].isFakeKing = true;
+
+    // Pick Real Smile King (highest realSmileScore; prefer someone other than fakeKing if >= 2 people)
+    let realIdx = items.findIndex((_, i) => i !== fakeIdx);
+    if (realIdx < 0) realIdx = 0;
+    for (let i = 0; i < items.length; i++) {
+      if (i === fakeIdx && items.length > 1) continue;
+      if (items[i].result.realSmileScore > items[realIdx].result.realSmileScore) {
+        realIdx = i;
+      }
+    }
+    items[realIdx].isRealKing = true;
+
+    state.smileGroupItems = items;
+    state.smileResult = items[fakeIdx].result;
+    renderGroupSmileResult(canvas, items);
   } catch (err) {
     showInlineError(area, err.message || String(err));
   }
@@ -602,7 +784,17 @@ function runPairComparison() {
   drawWireframeOverlay($("#wireframeCanvas"), state.pairA.model, state.pairB.model, labelA, labelB);
 }
 
-// 4-Photo Trend ("越来越像了吗")
+function syncTrendRunButton() {
+  const ready = state.trendType === "group"
+    ? Boolean(
+        state.trendGroup.early?.selected?.length === 2 &&
+        state.trendGroup.recent?.selected?.length === 2
+      )
+    : ["T1A", "T1B", "T2A", "T2B"].every((k) => Boolean(state.trend[k]));
+  $("#trendRunBtn").disabled = !ready;
+}
+
+// 4-Photo Solo Trend ("越来越像了吗")
 async function setTrendSlot(key, fileOrUrl) {
   const preview = $(`#trendPreview${key}`);
   const slot = $(`#trendSlot${key}`);
@@ -619,11 +811,168 @@ async function setTrendSlot(key, fileOrUrl) {
     slot.classList.add("has-image");
     renderPreviewCanvas(preview, canvas, `偏转 ${model.pose.yawDeg}°`);
 
-    const allReady = ["T1A", "T1B", "T2A", "T2B"].every((k) => Boolean(state.trend[k]));
-    $("#trendRunBtn").disabled = !allReady;
-    if (allReady) runTrendComparison();
+    syncTrendRunButton();
+    if (["T1A", "T1B", "T2A", "T2B"].every((k) => Boolean(state.trend[k]))) {
+      runTrendComparison();
+    }
   } catch (err) {
     preview.innerHTML = `<div class="slot-empty" style="color:#fda4af;">⚠️ ${escapeHtml(err.message || err)}</div>`;
+  }
+}
+
+// 2-Group-Photo Trend ("早期合照 vs 近期合照")
+function renderTrendGroupCard(period) {
+  const entry = state.trendGroup[period];
+  if (!entry) return;
+  const isEarly = period === "early";
+  const previewEl = $(isEarly ? "#trendGroupPreviewEarly" : "#trendGroupPreviewRecent");
+  const facesEl = $(isEarly ? "#trendGroupFacesEarly" : "#trendGroupFacesRecent");
+
+  // Labels reflect current cross-period alignment
+  const labels = isEarly
+    ? ["TA1", "TA2"]
+    : state.trendGroupSwapped
+      ? ["TA2", "TA1"]
+      : ["TA1", "TA2"];
+
+  const annotated = document.createElement("canvas");
+  drawGroupSelectionOverlay(annotated, entry.canvas, entry.faces, entry.selected, labels);
+  renderPreviewCanvas(
+    previewEl,
+    annotated,
+    `识别到 ${entry.faces.length} 人 · 已选 #${entry.selected[0] + 1} 与 #${entry.selected[1] + 1}`
+  );
+
+  facesEl.innerHTML = "";
+  entry.faces.forEach((f, idx) => {
+    const selPos = entry.selected.indexOf(idx);
+    const chip = document.createElement("button");
+    chip.type = "button";
+    const visualRole = selPos === -1 ? -1 : (isEarly ? selPos : (state.trendGroupSwapped ? 1 - selPos : selPos));
+    chip.className = "face-pick-chip" + (visualRole === 0 ? " sel-0" : visualRole === 1 ? " sel-1" : "");
+
+    const av = document.createElement("canvas");
+    av.width = f.avatar.width;
+    av.height = f.avatar.height;
+    av.getContext("2d").drawImage(f.avatar, 0, 0);
+    chip.appendChild(av);
+
+    const span = document.createElement("span");
+    span.textContent = selPos !== -1 ? `#${idx + 1} ${labels[selPos]}` : `#${idx + 1} 选我`;
+    chip.appendChild(span);
+
+    chip.addEventListener("click", () => {
+      if (entry.faces.length <= 2) return;
+      if (selPos !== -1) return;
+      // Replace second slot and keep sorted left-to-right
+      entry.selected = [entry.selected[0], idx].sort((a, b) => a - b);
+      renderTrendGroupCard(period);
+      if (state.trendGroup.early && state.trendGroup.recent) {
+        applyTrendGroupAndCompare(true);
+      }
+    });
+    facesEl.appendChild(chip);
+  });
+}
+
+function applyTrendGroupAndCompare(autoAlign = true) {
+  const early = state.trendGroup.early;
+  const recent = state.trendGroup.recent;
+  if (!early || !recent || early.selected.length < 2 || recent.selected.length < 2) return;
+
+  const e0 = early.faces[early.selected[0]];
+  const e1 = early.faces[early.selected[1]];
+  const r0 = recent.faces[recent.selected[0]];
+  const r1 = recent.faces[recent.selected[1]];
+
+  if (autoAlign) {
+    // Auto-detect whether left/right positions swapped between early and recent group photos
+    const d00 = compareIdentityDescriptors(e0.model.identityDesc, r0.model.identityDesc);
+    const d11 = compareIdentityDescriptors(e1.model.identityDesc, r1.model.identityDesc);
+    const d01 = compareIdentityDescriptors(e0.model.identityDesc, r1.model.identityDesc);
+    const d10 = compareIdentityDescriptors(e1.model.identityDesc, r0.model.identityDesc);
+
+    if (d00 && d11 && d01 && d10) {
+      const straight = d00.euclidDist + d11.euclidDist;
+      const swapped = d01.euclidDist + d10.euclidDist;
+      state.trendGroupSwapped = swapped + 0.03 < straight;
+      state.trendGroupAutoSwapped = state.trendGroupSwapped;
+    } else {
+      const sStraight =
+        compareEssentialModels(e0.model, r0.model, "personal").boneSim +
+        compareEssentialModels(e1.model, r1.model, "personal").boneSim;
+      const sSwapped =
+        compareEssentialModels(e0.model, r1.model, "personal").boneSim +
+        compareEssentialModels(e1.model, r0.model, "personal").boneSim;
+      state.trendGroupSwapped = sSwapped > sStraight + 2;
+      state.trendGroupAutoSwapped = state.trendGroupSwapped;
+    }
+  }
+
+  const matchedR_A = state.trendGroupSwapped ? r1 : r0;
+  const matchedR_B = state.trendGroupSwapped ? r0 : r1;
+
+  state.trend.T1A = { canvas: e0.avatar, model: e0.model };
+  state.trend.T1B = { canvas: e1.avatar, model: e1.model };
+  state.trend.T2A = { canvas: matchedR_A.avatar, model: matchedR_A.model };
+  state.trend.T2B = { canvas: matchedR_B.avatar, model: matchedR_B.model };
+
+  renderTrendGroupCard("early");
+  renderTrendGroupCard("recent");
+
+  $("#trendPairBar").style.display = "flex";
+  $("#trendPairStatus").textContent = state.trendGroupSwapped
+    ? "✅ ResNet-34 已自动对齐同一人（检测到两张合照左右站位互换，已自动纠正配对）"
+    : "✅ ResNet-34 已自动对齐两张合照中的 TA1 与 TA2（左右站位一致）";
+
+  syncTrendRunButton();
+  runTrendComparison();
+}
+
+async function setTrendGroupSlot(period, fileOrUrl) {
+  const isEarly = period === "early";
+  const previewEl = $(isEarly ? "#trendGroupPreviewEarly" : "#trendGroupPreviewRecent");
+  const slotEl = $(isEarly ? "#trendGroupSlotEarly" : "#trendGroupSlotRecent");
+  const facesEl = $(isEarly ? "#trendGroupFacesEarly" : "#trendGroupFacesRecent");
+  previewEl.innerHTML = `<div class="slot-empty"><span class="icon">⏳</span>正在从合照中识别并提取人脸特征...</div>`;
+  facesEl.innerHTML = "";
+
+  try {
+    const canvas = fileOrUrl instanceof HTMLCanvasElement
+      ? fileOrUrl
+      : await loadImageToCanvas(fileOrUrl, 1280);
+    const detFaces = await detectAllFaces(canvas);
+    if (detFaces.length < 2) {
+      throw new Error("这张照片只检测到 1 张人脸，请上传至少 2 人的合照，或切换回「4 张单人照」模式。");
+    }
+
+    const faces = [];
+    for (const det of detFaces) {
+      const P = getIsotropicPoints(det.landmarks, det.width, det.height);
+      const desc = await computeIdentityDescriptor(canvas, P);
+      const model = extractEssentialModel(det, canvas, desc);
+      const avatar = cropFaceAvatar(canvas, det.bbox, 0.34, 220);
+      faces.push({ det, bbox: det.bbox, model, avatar });
+    }
+
+    // Auto-select top 2 largest faces, kept in left-to-right order
+    const top2 = faces
+      .map((f, idx) => ({ idx, area: f.bbox.area }))
+      .sort((a, b) => b.area - a.area)
+      .slice(0, 2)
+      .map((x) => x.idx)
+      .sort((a, b) => a - b);
+
+    state.trendGroup[period] = { canvas, faces, selected: top2 };
+    slotEl.classList.add("has-image");
+    renderTrendGroupCard(period);
+    syncTrendRunButton();
+
+    if (state.trendGroup.early && state.trendGroup.recent) {
+      applyTrendGroupAndCompare(true);
+    }
+  } catch (err) {
+    previewEl.innerHTML = `<div class="slot-empty" style="color:#fda4af;">⚠️ ${escapeHtml(err.message || err)}</div>`;
   }
 }
 
@@ -639,6 +988,7 @@ function runTrendComparison() {
   const deltaSim = Math.round((recent.overallSim - early.overallSim) * 10) / 10;
   const deltaBone = Math.round((recent.boneSim - early.boneSim) * 10) / 10;
   state.lastTrendResult = { early, recent, changeA, changeB, deltaSim, deltaBone };
+  $("#trendExportBtn").disabled = false;
 
   $("#cmpResultCard").style.display = "block";
   const sign = deltaSim > 0 ? "+" : "";
@@ -708,7 +1058,35 @@ function initEvents() {
     btn.addEventListener("click", () => handleSmileInput(btn.dataset.smileSample));
   });
   $("#smileExportBtn").addEventListener("click", () => {
-    if (!state.smileResult || !state.smileCanvas) return;
+    if (!state.smileCanvas) return;
+    if (state.smileMode === "group" && state.smileGroupItems.length >= 2) {
+      const fakeKing = state.smileGroupItems.find((it) => it.isFakeKing) || state.smileGroupItems[0];
+      const realKing = state.smileGroupItems.find((it) => it.isRealKing) || state.smileGroupItems[0];
+      const ranked = [...state.smileGroupItems].sort(
+        (a, b) => b.result.politeSmileScore - a.result.politeSmileScore
+      );
+      exportReportPoster({
+        filename: "facelab-group-smile-report.png",
+        title: "合照假笑抓包报告书",
+        subtitle: `共检测 ${state.smileGroupItems.length} 人 · 谁在真笑、谁在营业一目了然`,
+        headlineLabel: `假笑嫌疑王（人物 #${fakeKing.idx + 1}）`,
+        headlineValue: `营业 ${fakeKing.result.politeSmileScore}%`,
+        badgeText: `最走心真笑：#${realKing.idx + 1}`,
+        verdict: fakeKing.result.verdict,
+        visualCanvas: state.smileGroupAnnotated || state.smileCanvas,
+        bars: ranked.slice(0, 6).map((it) => ({
+          label: `人物 #${it.idx + 1}（${it.isFakeKing ? "假笑嫌疑王" : it.isRealKing ? "最真笑" : it.result.badge}）· 营业感`,
+          value: it.result.politeSmileScore,
+          color: it.isFakeKing ? "#fb7185" : it.isRealKing ? "#34d399" : "#22d3ee",
+        })),
+        notes: [
+          `👑 假笑嫌疑王：人物 #${fakeKing.idx + 1}（营业 ${fakeKing.result.politeSmileScore}% / 眼神 ${fakeKing.result.eyeCheekScore}）`,
+          `☀️ 最走心真笑：人物 #${realKing.idx + 1}（真笑含金量 ${realKing.result.realSmileScore} 分）`,
+        ],
+      });
+      return;
+    }
+    if (!state.smileResult) return;
     const r = state.smileResult;
     exportReportPoster({
       filename: "facelab-smile-report.png",
@@ -831,7 +1209,7 @@ function initEvents() {
     });
   });
 
-  // Trend 4-photo
+  // Trend 4-photo & 2-group-photo
   ["T1A", "T1B", "T2A", "T2B"].forEach((k) => {
     $(`#trendFile${k}`).addEventListener("change", (e) => {
       if (e.target.files?.[0]) setTrendSlot(k, e.target.files[0]);
@@ -844,7 +1222,31 @@ function initEvents() {
       openCameraModal(`拍摄槽位 ${k}`, (canvas) => setTrendSlot(k, canvas));
     });
   });
-  $("#trendRunBtn").addEventListener("click", runTrendComparison);
+  $("#trendGroupFileEarly").addEventListener("change", (e) => {
+    if (e.target.files?.[0]) setTrendGroupSlot("early", e.target.files[0]);
+    e.target.value = "";
+  });
+  $("#trendGroupFileRecent").addEventListener("change", (e) => {
+    if (e.target.files?.[0]) setTrendGroupSlot("recent", e.target.files[0]);
+    e.target.value = "";
+  });
+  $$("[data-trend-group-cam]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.trendGroupCam;
+      openCameraModal(p === "early" ? "拍摄早期双人合照" : "拍摄近期双人合照", (canvas) =>
+        setTrendGroupSlot(p, canvas)
+      );
+    });
+  });
+  $("#trendSwapPairBtn").addEventListener("click", () => {
+    if (!state.trendGroup.early || !state.trendGroup.recent) return;
+    state.trendGroupSwapped = !state.trendGroupSwapped;
+    applyTrendGroupAndCompare(false);
+  });
+  $("#trendRunBtn").addEventListener("click", () => {
+    if (state.trendType === "group") applyTrendGroupAndCompare(false);
+    else runTrendComparison();
+  });
   $("#trendSampleBtn").addEventListener("click", async () => {
     await Promise.all([
       setTrendSlot("T1A", "./samples/person_a_1.jpg"),
@@ -852,6 +1254,49 @@ function initEvents() {
       setTrendSlot("T2A", "./samples/person_a_2.jpg"),
       setTrendSlot("T2B", "./samples/person_b_2.jpg"),
     ]);
+  });
+  $("#trendGroupSampleBtn").addEventListener("click", async () => {
+    await Promise.all([
+      setTrendGroupSlot("early", "./samples/couple_early.jpg"),
+      setTrendGroupSlot("recent", "./samples/couple_recent.jpg"),
+    ]);
+  });
+  $("#trendExportBtn").addEventListener("click", () => {
+    if (!state.lastTrendResult) return;
+    const r = state.lastTrendResult;
+    const sign = r.deltaSim > 0 ? "+" : "";
+    const thumbs = state.trendType === "group" && state.trendGroup.early && state.trendGroup.recent
+      ? [
+          { img: state.trendGroup.early.canvas, label: `早期合照（${r.early.overallSim} 分）` },
+          { img: state.trendGroup.recent.canvas, label: `近期合照（${r.recent.overallSim} 分）` },
+        ]
+      : [
+          { img: state.trend.T1A.canvas, label: "早期 TA1" },
+          { img: state.trend.T1B.canvas, label: "早期 TA2" },
+          { img: state.trend.T2A.canvas, label: "近期 TA1" },
+          { img: state.trend.T2B.canvas, label: "近期 TA2" },
+        ];
+    exportReportPoster({
+      filename: "facelab-couple-trend.png",
+      title: "越来越像了吗 · 夫妻相升温报告",
+      subtitle: `早期 ${r.early.overallSim} 分 → 近期 ${r.recent.overallSim} 分（已剥离角度与表情干扰）`,
+      headlineLabel: "相似度升温变化",
+      headlineValue: `${sign}${r.deltaSim} 分`,
+      badgeText: r.deltaSim >= 2 ? "真的越来越像了！" : r.deltaSim <= -2 ? "越来越有反差萌" : "夫妻相稳如磐石",
+      verdict: `纯骨相变化 ${r.deltaBone > 0 ? "+" : ""}${r.deltaBone} 分 · 神态同频 ${r.early.vibeSim} → ${r.recent.vibeSim}`,
+      thumbs,
+      visualCanvas: $("#trendWireRecent"),
+      bars: [
+        { label: "早期综合夫妻相", value: r.early.overallSim, color: "#22d3ee" },
+        { label: "近期综合夫妻相", value: r.recent.overallSim, color: "#fb7185" },
+        { label: "TA1 跨期骨相稳固度", value: r.changeA.boneSim, color: "#34d399" },
+        { label: "TA2 跨期骨相稳固度", value: r.changeB.boneSim, color: "#a78bfa" },
+      ],
+      notes: [
+        `TA1 自身变化度 ${r.changeA.changePct}% · TA2 自身变化度 ${r.changeB.changePct}%`,
+        "100% 本地 ResNet-34 + 3D 骨相模型自动对齐计算",
+      ],
+    });
   });
 
   // Camera modal controls

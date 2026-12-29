@@ -1,6 +1,6 @@
 // Core Pose- & Expression-Invariant Essential Face Model + Smile & Mirror Analytics
 // All computation runs 100% locally in browser JS.
-import { compareIdentityDescriptors } from "./identityNet.js";
+import { compareIdentityDescriptors } from "./identityNet.js?v=20261230b";
 
 const vSub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const vAdd = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -177,6 +177,79 @@ function cosineSim(a, b) {
   return dot / (Math.sqrt(na * nb) || 1e-8);
 }
 
+function samplePatchLuma(imgData, imgW, imgH, cx, cy, rx, ry) {
+  const x0 = clamp(Math.floor(cx - rx), 0, imgW - 1);
+  const x1 = clamp(Math.ceil(cx + rx), 0, imgW - 1);
+  const y0 = clamp(Math.floor(cy - ry), 0, imgH - 1);
+  const y1 = clamp(Math.ceil(cy + ry), 0, imgH - 1);
+  let sum = 0, cnt = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const idx = (y * imgW + x) * 4;
+      sum += 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
+      cnt++;
+    }
+  }
+  return cnt > 0 ? sum / cnt : 128;
+}
+
+/**
+ * Detect sunglasses/eye occlusion and frame-edge clipping locally from pixel luminance
+ * relative to the same person's own unoccluded cheek/forehead skin (skin-tone invariant).
+ */
+function detectPhotoQuality(sourceCanvas, P, width, height) {
+  const chinClipped = P[152][1] > height * 0.965;
+  const foreheadClipped = P[10][1] < height * 0.025;
+  const sideClipped = P[234][0] < width * 0.02 || P[454][0] > width * 0.98;
+
+  let hasSunglasses = false;
+  let eyeDarkRatio = 1;
+  let underEyeRatio = 1;
+
+  try {
+    const ctx = sourceCanvas.getContext("2d", { willReadFrequently: true });
+    const imgData = ctx.getImageData(0, 0, width, height).data;
+    const eyeL = midPt(P[33], P[133]);
+    const eyeR = midPt(P[362], P[263]);
+    const eyeW = 0.5 * (dist2(P[33], P[133]) + dist2(P[362], P[263])) || 20;
+
+    // Skin reference: lower cheeks + chin + nose tip (all safely outside glasses frames)
+    const lowerCheekL = samplePatchLuma(imgData, width, height, P[207][0], P[207][1], eyeW * 0.3, eyeW * 0.25);
+    const lowerCheekR = samplePatchLuma(imgData, width, height, P[427][0], P[427][1], eyeW * 0.3, eyeW * 0.25);
+    const noseTipLuma = samplePatchLuma(imgData, width, height, P[4][0], P[4][1], eyeW * 0.22, eyeW * 0.2);
+    const skinRef = Math.max(35, (lowerCheekL + lowerCheekR + noseTipLuma) / 3);
+
+    // Eye box luminance (center of each eye)
+    const eyeBoxL = samplePatchLuma(imgData, width, height, eyeL[0], eyeL[1], eyeW * 0.42, eyeW * 0.28);
+    const eyeBoxR = samplePatchLuma(imgData, width, height, eyeR[0], eyeR[1], eyeW * 0.42, eyeW * 0.28);
+    const eyeMean = 0.5 * (eyeBoxL + eyeBoxR);
+
+    // Under-eye orbital skin (covered by sunglasses lenses, never covered by eyelashes/pupils)
+    const underL = samplePatchLuma(imgData, width, height, eyeL[0], P[145][1] + eyeW * 0.36, eyeW * 0.36, eyeW * 0.22);
+    const underR = samplePatchLuma(imgData, width, height, eyeR[0], P[374][1] + eyeW * 0.36, eyeW * 0.36, eyeW * 0.22);
+    const underMean = 0.5 * (underL + underR);
+
+    eyeDarkRatio = Math.round((eyeMean / skinRef) * 100) / 100;
+    underEyeRatio = Math.round((underMean / skinRef) * 100) / 100;
+
+    // Sunglasses darken BOTH the eye zone AND the under-eye orbital zone relative to lower cheek skin
+    hasSunglasses =
+      (eyeDarkRatio < 0.64 && underEyeRatio < 0.78) ||
+      (underEyeRatio < 0.66 && eyeDarkRatio < 0.72);
+  } catch {
+    // Non-fatal fallback
+  }
+
+  return {
+    hasSunglasses,
+    eyeDarkRatio,
+    underEyeRatio,
+    chinClipped,
+    foreheadClipped,
+    sideClipped,
+  };
+}
+
 /**
  * Extract the pose- & expression-invariant Essential Face Model.
  */
@@ -186,6 +259,7 @@ export function extractEssentialModel(det, sourceCanvas, identityDesc = null) {
   const frame = buildCanonicalFrame(P);
   const C = frame.canonical;
   const bs = blendshapesMap || {};
+  const quality = detectPhotoQuality(sourceCanvas, P, width, height);
 
   // Key expression magnitudes for debiasing
   const smile = 0.5 * (getBS(bs, "mouthSmileLeft") + getBS(bs, "mouthSmileRight"));
@@ -298,6 +372,7 @@ export function extractEssentialModel(det, sourceCanvas, identityDesc = null) {
     blendVector,
     hog,
     identityDesc,
+    quality,
   };
 }
 
@@ -310,19 +385,20 @@ const GROUP_META = {
   symmetry: { label: "左右对称", sigma: 0.085, weight: 0.06 },
 };
 
-// Rigid cranial landmarks (upper face, nose bridge/alae, jaw contour) for geometric residual.
+// Rigid cranial landmarks (full vs lower/mid unoccluded set when wearing sunglasses).
 const RIGID_ANCHORS = [10, 168, 6, 197, 5, 4, 1, 2, 98, 327, 129, 358, 33, 133, 362, 263, 234, 454, 172, 397, 152];
+const LOWER_RIGID_ANCHORS = [6, 197, 5, 4, 1, 2, 98, 327, 129, 358, 234, 454, 172, 397, 152];
 
-function rigidAnchorSimilarity(canonA, canonB) {
+function rigidAnchorSimilarity(canonA, canonB, anchorList = RIGID_ANCHORS) {
   let sq = 0;
-  for (const idx of RIGID_ANCHORS) {
+  for (const idx of anchorList) {
     const a = canonA[idx], b = canonB[idx];
     const dx = a[0] - b[0];
     const dy = a[1] - b[1];
     const dz = (a[2] - b[2]) * 0.5;
     sq += dx * dx + dy * dy + dz * dz;
   }
-  const rms = Math.sqrt(sq / RIGID_ANCHORS.length);
+  const rms = Math.sqrt(sq / anchorList.length);
   return clamp(100 * Math.exp(-Math.pow(rms / 0.145, 1.55)), 5, 99);
 }
 
@@ -337,10 +413,19 @@ function groupSimilarity(arrA, arrB, sigma) {
 }
 
 /**
- * Compare two Essential Face Models.
+ * Compare two Essential Face Models with automatic occlusion adaptation & capture noise floor.
  * mode: 'personal' | 'couple'
  */
 export function compareEssentialModels(modelA, modelB, mode = "personal") {
+  const qA = modelA.quality || {};
+  const qB = modelB.quality || {};
+  const glassesA = Boolean(qA.hasSunglasses);
+  const glassesB = Boolean(qB.hasSunglasses);
+  const eyeOccluded = glassesA || glassesB;
+  const chinClipped = Boolean(qA.chinClipped || qB.chinClipped);
+  const yawDiff = Math.round(Math.abs(modelA.pose.yawDeg - modelB.pose.yawDeg) * 10) / 10;
+  const pitchDiff = Math.round(Math.abs(modelA.pose.pitchDeg - modelB.pose.pitchDeg) * 10) / 10;
+
   const groupScores = {};
   let weightedStruct = 0;
   let totalW = 0;
@@ -349,15 +434,30 @@ export function compareEssentialModels(modelA, modelB, mode = "personal") {
 
   for (const [key, meta] of Object.entries(GROUP_META)) {
     const sc = groupSimilarity(modelA.groups[key], modelB.groups[key], meta.sigma);
-    groupScores[key] = { label: meta.label, score: sc };
-    weightedStruct += sc * meta.weight;
-    totalW += meta.weight;
-    if (sc > bestScore) { bestScore = sc; bestKey = key; }
-    if (sc < worstScore) { worstScore = sc; worstKey = key; }
+    const isOccludedGroup = eyeOccluded && key === "eyeBrow";
+    groupScores[key] = {
+      label: isOccludedGroup ? `${meta.label}（遮挡·不计总分）` : meta.label,
+      score: sc,
+      occluded: isOccludedGroup,
+    };
+    if (!isOccludedGroup) {
+      let w = meta.weight;
+      if (chinClipped && (key === "jawContour" || key === "proportions")) {
+        w *= 0.72;
+      }
+      weightedStruct += sc * w;
+      totalW += w;
+      if (sc > bestScore) { bestScore = sc; bestKey = key; }
+      if (sc < worstScore) { worstScore = sc; worstKey = key; }
+    }
   }
-  const structSim = weightedStruct / totalW;
-  const anchorSim = rigidAnchorSimilarity(modelA.canonical, modelB.canonical);
-  const geomSim = Math.round(clamp(0.65 * structSim + 0.35 * anchorSim, 5, 99) * 10) / 10;
+  const structSim = weightedStruct / (totalW || 1);
+  const anchorSim = rigidAnchorSimilarity(
+    modelA.canonical,
+    modelB.canonical,
+    eyeOccluded ? LOWER_RIGID_ANCHORS : RIGID_ANCHORS
+  );
+  const geomSim = Math.round(clamp(0.66 * structSim + 0.34 * anchorSim, 5, 99) * 10) / 10;
 
   // Fine 6x6 HOG cosine similarity (fallback when identity embedding unavailable)
   const rawHogCos = cosineSim(modelA.hog, modelB.hog);
@@ -374,67 +474,129 @@ export function compareEssentialModels(modelA, modelB, mode = "personal") {
     : 0.5;
   const vibeSim = Math.round(clamp(rawVibe * 100, 5, 99) * 10) / 10;
 
-  // Pure static bone & identity similarity (expression- & pose-debiased)
-  const boneSim = identitySim !== null
-    ? Math.round(clamp(0.64 * identitySim + 0.36 * geomSim, 5, 99) * 10) / 10
-    : Math.round(clamp(0.62 * geomSim + 0.38 * hogSim, 5, 99) * 10) / 10;
+  // Pure static bone & identity similarity (auto adapt when wearing sunglasses!)
+  let boneSim;
+  if (eyeOccluded) {
+    // In personal mode, the user is comparing themselves: dark sunglasses corrupt full-face
+    // ResNet-34 pixel embeddings, so rely cleanly on unoccluded lower/mid-face 3D geometry.
+    // In couple mode, keep a light identity weight so two strangers in sunglasses still separate.
+    boneSim = mode === "personal"
+      ? geomSim
+      : identitySim !== null
+        ? Math.round(clamp(0.22 * identitySim + 0.78 * geomSim, 5, 99) * 10) / 10
+        : geomSim;
+  } else {
+    boneSim = identitySim !== null
+      ? Math.round(clamp(0.64 * identitySim + 0.36 * geomSim, 5, 99) * 10) / 10
+      : Math.round(clamp(0.62 * geomSim + 0.38 * hogSim, 5, 99) * 10) / 10;
+  }
 
   // Overall score tailored by mode
   const overallSim = mode === "couple"
-    ? Math.round(clamp(0.54 * (identitySim !== null ? identitySim : boneSim) + 0.31 * geomSim + 0.15 * vibeSim, 5, 99) * 10) / 10
+    ? (eyeOccluded
+        ? Math.round(clamp(0.25 * (identitySim !== null ? identitySim : boneSim) + 0.60 * geomSim + 0.15 * vibeSim, 5, 99) * 10) / 10
+        : Math.round(clamp(0.54 * (identitySim !== null ? identitySim : boneSim) + 0.31 * geomSim + 0.15 * vibeSim, 5, 99) * 10) / 10)
     : boneSim;
 
-  const changePct = Math.round(clamp(100 - boneSim, 0, 95) * 10) / 10;
+  // Personal mode applies a natural single-shot capture noise floor (~6% normal, ~12% under sunglasses occlusion)
+  // so two photos taken at the same time aren't misleadingly flagged as "face changed".
+  const rawDiff = clamp(100 - boneSim, 0, 95);
+  const noiseFloor = eyeOccluded ? 12.0 : 6.0;
+  const effectiveDiff = rawDiff <= noiseFloor
+    ? (rawDiff / noiseFloor) * 2.5
+    : 2.5 + (rawDiff - noiseFloor) * 0.92;
+  const changePct = Math.round(clamp(effectiveDiff, 0, 95) * 10) / 10;
+  const withinNoiseFloor = mode === "personal" && changePct < 5.0;
 
   // Directional deltas (B relative to A)
   const pctDelta = (a, b) => ((b - a) / (Math.abs(a) || 1e-6)) * 100;
   const jawDelta = pctDelta(modelA.metrics.midJawWidth, modelB.metrics.midJawWidth);
   const cheekDelta = pctDelta(modelA.metrics.cheekWidth, modelB.metrics.cheekWidth);
   const eyeDelta = pctDelta(modelA.metrics.eyeOpenRatio, modelB.metrics.eyeOpenRatio);
-  const symDelta = (modelA.metrics.symAvg - modelB.metrics.symAvg) * 100; // positive = more symmetric
+  const symDelta = (modelA.metrics.symAvg - modelB.metrics.symAvg) * 100;
   const browDelta = pctDelta(modelA.metrics.browHeight, modelB.metrics.browHeight);
+
+  const occlusionNotice = eyeOccluded
+    ? `🕶️ 检测到${glassesA && glassesB ? "两张照片均" : glassesA ? "图 A " : "图 B "}佩戴了墨镜 / 眼部有遮挡：已自动切换为【免遮挡骨相模式】，排除眉眼干扰、重点比对鼻唇与下颌轮廓（摘下眼镜正面拍精度最高）。`
+    : "";
+
+  const qualityHints = [];
+  if (chinClipped) {
+    qualityHints.push("有照片下巴贴近画面边缘，已适当降低脸长权重；稍微拿远一点拍全脸会更稳。");
+  }
+  if (pitchDiff >= 6.5) {
+    qualityHints.push(`两张照片的拍摄俯仰角相差 ${pitchDiff}°，手机高低角度不同会造成轻微的透视视觉差异。`);
+  }
 
   const insights = [];
   if (mode === "personal") {
-    if (Math.abs(jawDelta) >= 2.2) {
+    if (eyeOccluded) {
       insights.push({
-        tone: jawDelta < 0 ? "mint" : "coral",
-        text: jawDelta < 0
-          ? `下颌轮廓收窄约 ${Math.abs(jawDelta).toFixed(1)}%（线条更紧致/更显瘦）`
-          : `下颌轮廓增宽约 ${jawDelta.toFixed(1)}%（可能受水肿、发腮或体重波动影响）`,
+        tone: "coral",
+        text: "墨镜遮挡了眼部像素，系统已自动降低眼部与像素特征权重，结果基于无遮挡的鼻唇与下颌骨相得出。",
       });
     }
-    if (Math.abs(cheekDelta) >= 2.5) {
-      insights.push({
-        tone: "cyan",
-        text: cheekDelta < 0
-          ? `颧颊宽度略收约 ${Math.abs(cheekDelta).toFixed(1)}%`
-          : `颧颊饱满度提升约 ${cheekDelta.toFixed(1)}%`,
-      });
-    }
-    if (Math.abs(eyeDelta) >= 5.0) {
-      insights.push({
-        tone: eyeDelta > 0 ? "mint" : "coral",
-        text: eyeDelta > 0
-          ? `去眨眼修正后，眼裂显睁大 ${eyeDelta.toFixed(1)}%（更有精神感）`
-          : `去眨眼修正后，眼裂略显疲惫收窄 ${Math.abs(eyeDelta).toFixed(1)}%`,
-      });
-    }
-    if (Math.abs(symDelta) >= 1.2) {
-      insights.push({
-        tone: symDelta > 0 ? "mint" : "coral",
-        text: symDelta > 0
-          ? `左右面部对称度有所提升（偏差减小 ${symDelta.toFixed(1)} 个相对单位）`
-          : `左右对称偏差轻微增大 ${Math.abs(symDelta).toFixed(1)} 个相对单位`,
-      });
-    }
-    if (insights.length === 0) {
+    if (withinNoiseFloor) {
       insights.push({
         tone: "mint",
-        text: "骨相轮廓与五官比例极其稳定，变化主要来自拍摄光线或瞬时表情。",
+        text: "本质骨相几乎完全重合！正常连拍因镜头距离、呼吸微动或俯仰角细微差异，通常会有 1%–5% 的测量波动，不代表脸部真的变了。",
       });
+      if (qualityHints.length > 0) {
+        insights.push({ tone: "cyan", text: qualityHints[0] });
+      }
+    } else {
+      // Only report genuinely meaningful anatomical changes guarded against pose/clipping/occlusion
+      if (!chinClipped && yawDiff < 12 && Math.abs(jawDelta) >= 4.5) {
+        insights.push({
+          tone: jawDelta < 0 ? "mint" : "coral",
+          text: jawDelta < 0
+            ? `下颌轮廓收窄约 ${Math.abs(jawDelta).toFixed(1)}%（线条更紧致/显瘦）`
+            : `下颌轮廓增宽约 ${jawDelta.toFixed(1)}%（可能受水肿、体重波动或镜头远近透视影响）`,
+        });
+      }
+      if (yawDiff < 12 && Math.abs(cheekDelta) >= 5.0) {
+        insights.push({
+          tone: "cyan",
+          text: cheekDelta < 0
+            ? `颧颊宽度略收约 ${Math.abs(cheekDelta).toFixed(1)}%`
+            : `颧颊饱满度提升约 ${cheekDelta.toFixed(1)}%`,
+        });
+      }
+      if (!eyeOccluded && pitchDiff < 7 && Math.abs(eyeDelta) >= 12.0) {
+        insights.push({
+          tone: eyeDelta > 0 ? "mint" : "coral",
+          text: eyeDelta > 0
+            ? `去眨眼修正后，眼裂明显睁大 ${eyeDelta.toFixed(1)}%（更有精神感）`
+            : `去眨眼修正后，眼裂略收窄 ${Math.abs(eyeDelta).toFixed(1)}%（或受低头俯拍视角影响）`,
+        });
+      }
+      if (yawDiff < 8 && Math.abs(symDelta) >= 3.2) {
+        insights.push({
+          tone: symDelta > 0 ? "mint" : "coral",
+          text: symDelta > 0
+            ? `左右面部对称度有所提升`
+            : `左右对称偏差轻微增大（建议保持正对镜头复测）`,
+        });
+      }
+      for (const qh of qualityHints) {
+        insights.push({ tone: "cyan", text: qh });
+      }
+      if (insights.length === 0) {
+        insights.push({
+          tone: "mint",
+          text: changePct < 14
+            ? "骨相比例与轮廓高度稳固，小幅数值波动主要来自拍摄光线、焦距距离或瞬时神态差异。"
+            : "存在一定可感知差异，可能来自阶段性状态变化、妆造/配饰或两张照片拍摄视角与光线差异。",
+        });
+      }
     }
   } else {
+    if (eyeOccluded) {
+      insights.push({
+        tone: "coral",
+        text: "检测到墨镜遮挡，已自动排除眉眼分项，重点依据无遮挡骨相计算夫妻相。",
+      });
+    }
     insights.push({
       tone: "mint",
       text: `最相似部位：【${groupScores[bestKey].label}】（${groupScores[bestKey].score} 分）`,
@@ -452,15 +614,22 @@ export function compareEssentialModels(modelA, modelB, mode = "personal") {
   let verdict = "";
   let badge = "";
   if (mode === "personal") {
-    if (boneSim >= 82) {
-      badge = "骨相高度一致";
-      verdict = "本质面部结构几乎没有大变，状态稳得一批！";
-    } else if (boneSim >= 68) {
+    if (withinNoiseFloor) {
+      badge = eyeOccluded ? "无遮挡区基本一致（建议摘镜）" : "基本无变化 · 正常误差内";
+      verdict = eyeOccluded
+        ? "鼻唇与下颌等无遮挡骨相高度一致！摘下墨镜正面拍可测得最高精度。"
+        : "同一时期正常拍摄误差带内（≤5%），骨相几乎完全一致！";
+    } else if (changePct < 15) {
+      badge = eyeOccluded ? "免遮挡区稳固 · 建议摘镜复测" : "骨相高度一致";
+      verdict = eyeOccluded
+        ? "鼻唇与下颌等无遮挡骨相高度稳固！墨镜遮盖眼部参考点会引入误差，建议摘镜复测。"
+        : "本质面部结构非常稳定，仅有轻微拍摄视角或状态波动。";
+    } else if (changePct < 28) {
       badge = "轻度微妙变化";
-      verdict = "五官底子一致，但软组织/精神状态出现了肉眼可辨的小变化。";
+      verdict = "五官底子一致，软组织状态、妆造或拍摄角度带来小幅差异。";
     } else {
       badge = "显著阶段变化";
-      verdict = "差异较为明显，可能是较大跨度的状态变化、妆造差异或拍摄视角过大。";
+      verdict = "差异较为明显，可能是较大跨度的状态变化、妆造差异或并非同一人。";
     }
   } else {
     if (overallSim >= 80) {
@@ -479,9 +648,12 @@ export function compareEssentialModels(modelA, modelB, mode = "personal") {
   }
 
   const maxYaw = Math.max(Math.abs(modelA.pose.yawDeg), Math.abs(modelB.pose.yawDeg));
-  const yawWarn = maxYaw > 30;
-  const debiasSummary = `已自动消除角度与表情干扰：图 A 偏转 ${modelA.pose.yawDeg}° / 微笑 ${modelA.expression.smile}% · 图 B 偏转 ${modelB.pose.yawDeg}° / 微笑 ${modelB.expression.smile}%` +
-    (yawWarn ? "（⚠️ 检测到侧脸偏转超过 30°，建议换更正面的照片提升精度）" : "");
+  const yawWarn = maxYaw > 30 || eyeOccluded;
+  const debiasSummary = `已校准姿态与表情：图 A 偏转 ${modelA.pose.yawDeg}° / 俯仰 ${modelA.pose.pitchDeg}° · 图 B 偏转 ${modelB.pose.yawDeg}° / 俯仰 ${modelB.pose.pitchDeg}°` +
+    (maxYaw > 30 ? "（⚠️ 侧脸偏转超过 30°，建议换更正面的照片）" : "");
+  const posterSubtitle = eyeOccluded
+    ? `免遮挡骨相模式 · 图A偏转${modelA.pose.yawDeg}° / 图B偏转${modelB.pose.yawDeg}°`
+    : `已校准角度与表情 · 图A偏转${modelA.pose.yawDeg}° / 图B偏转${modelB.pose.yawDeg}°`;
 
   return {
     mode,
@@ -494,6 +666,13 @@ export function compareEssentialModels(modelA, modelB, mode = "personal") {
     structSim: Math.round(structSim * 10) / 10,
     vibeSim,
     changePct,
+    rawDiff: Math.round(rawDiff * 10) / 10,
+    withinNoiseFloor,
+    eyeOccluded,
+    occlusionNotice,
+    chinClipped,
+    pitchDiff,
+    yawDiff,
     groupScores,
     mostAlike: groupScores[bestKey],
     mostDifferent: groupScores[worstKey],
@@ -501,6 +680,7 @@ export function compareEssentialModels(modelA, modelB, mode = "personal") {
     verdict,
     badge,
     debiasSummary,
+    posterSubtitle,
     yawWarn,
     deltas: { jawDelta, cheekDelta, eyeDelta, symDelta, browDelta },
   };

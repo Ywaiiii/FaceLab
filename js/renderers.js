@@ -231,6 +231,35 @@ function drawCoverImage(ctx, img, x, y, w, h, r = 16) {
   ctx.stroke();
 }
 
+function wrapLines(ctx, text, maxWidth, maxLines = 2) {
+  if (!text) return [];
+  const lines = [];
+  let cur = "";
+  for (const ch of String(text)) {
+    const next = cur + ch;
+    if (ctx.measureText(next).width > maxWidth && cur.length > 0) {
+      lines.push(cur);
+      cur = ch;
+      if (lines.length === maxLines - 1) {
+        // Fit remaining onto last line with ellipsis if needed
+        break;
+      }
+    } else {
+      cur = next;
+    }
+  }
+  const restIdx = lines.join("").length;
+  let last = String(text).slice(restIdx);
+  if (ctx.measureText(last).width > maxWidth) {
+    while (last.length > 1 && ctx.measureText(last + "…").width > maxWidth) {
+      last = last.slice(0, -1);
+    }
+    last += "…";
+  }
+  if (last) lines.push(last);
+  return lines.slice(0, maxLines);
+}
+
 export function exportReportPoster({
   filename = "facelab-report.png",
   title,
@@ -256,7 +285,7 @@ export function exportReportPoster({
     visualH = Math.min(460, Math.round(960 * ratio)) + 26;
   }
   let thumbsH = hasThumbs ? 290 : 0;
-  const H = 220 + thumbsH + visualH + 170 + barRows * 56 + noteRows * 46 + 90;
+  const H = 240 + thumbsH + visualH + 184 + barRows * 56 + noteRows * 54 + 90;
 
   const canvas = document.createElement("canvas");
   canvas.width = W;
@@ -283,17 +312,20 @@ export function exportReportPoster({
   ctx.font = "700 24px 'PingFang SC','Microsoft YaHei',sans-serif";
   ctx.fillText("颜趣 FaceLab · 本地 AI 趣味检测报告", 60, y);
 
-  y += 58;
+  y += 56;
   ctx.fillStyle = "#f8fafc";
   ctx.font = "800 44px 'PingFang SC','Microsoft YaHei',sans-serif";
   ctx.fillText(title, 60, y);
 
-  y += 38;
+  y += 36;
   ctx.fillStyle = "#94a3b8";
-  ctx.font = "500 22px 'PingFang SC','Microsoft YaHei',sans-serif";
-  ctx.fillText(subtitle, 60, y);
+  ctx.font = "500 21px 'PingFang SC','Microsoft YaHei',sans-serif";
+  const subLines = wrapLines(ctx, subtitle, 960, 2);
+  subLines.forEach((line, idx) => {
+    ctx.fillText(line, 60, y + idx * 28);
+  });
+  y += subLines.length * 28 + 20;
 
-  y += 40;
   if (hasThumbs) {
     const gap = 22;
     const count = thumbs.length;
@@ -330,38 +362,40 @@ export function exportReportPoster({
     y += drawH + 28;
   }
 
-  // Hero Score Card
+  // Hero Score Card (taller to fit 2-line wrapped verdict cleanly with zero clipping)
   ctx.fillStyle = "rgba(255,255,255,0.06)";
-  roundRect(ctx, 60, y, 960, 146, 22);
+  roundRect(ctx, 60, y, 960, 162, 22);
   ctx.fill();
   ctx.strokeStyle = "rgba(34,211,238,0.35)";
   ctx.lineWidth = 2;
   ctx.stroke();
 
   ctx.fillStyle = "#94a3b8";
-  ctx.font = "600 21px 'PingFang SC','Microsoft YaHei',sans-serif";
+  ctx.font = "600 20px 'PingFang SC','Microsoft YaHei',sans-serif";
   ctx.fillText(headlineLabel, 92, y + 48);
 
   ctx.fillStyle = "#67e8f9";
-  ctx.font = "800 68px 'PingFang SC','Microsoft YaHei',sans-serif";
-  ctx.fillText(String(headlineValue), 92, y + 118);
+  ctx.font = "800 66px 'PingFang SC','Microsoft YaHei',sans-serif";
+  ctx.fillText(String(headlineValue), 92, y + 122);
 
   if (badgeText) {
     ctx.fillStyle = "#fb7185";
     ctx.font = "700 24px 'PingFang SC','Microsoft YaHei',sans-serif";
     ctx.textAlign = "right";
-    ctx.fillText(badgeText, 988, y + 60);
+    ctx.fillText(badgeText, 988, y + 54);
     ctx.textAlign = "left";
   }
   if (verdict) {
     ctx.fillStyle = "#e2e8f0";
-    ctx.font = "500 21px 'PingFang SC','Microsoft YaHei',sans-serif";
+    ctx.font = "500 19px 'PingFang SC','Microsoft YaHei',sans-serif";
     ctx.textAlign = "right";
-    const clipped = verdict.length > 26 ? verdict.slice(0, 26) + "…" : verdict;
-    ctx.fillText(clipped, 988, y + 106);
+    const vLines = wrapLines(ctx, verdict, 540, 2);
+    vLines.forEach((line, idx) => {
+      ctx.fillText(line, 988, y + 96 + idx * 28);
+    });
     ctx.textAlign = "left";
   }
-  y += 178;
+  y += 192;
 
   // Bars
   for (let i = 0; i < barRows; i++) {
@@ -387,10 +421,12 @@ export function exportReportPoster({
   y += 14;
   for (let i = 0; i < noteRows; i++) {
     ctx.fillStyle = "#cbd5e1";
-    ctx.font = "500 20px 'PingFang SC','Microsoft YaHei',sans-serif";
-    const txt = notes[i].length > 44 ? notes[i].slice(0, 44) + "…" : notes[i];
-    ctx.fillText(`• ${txt}`, 68, y + 26);
-    y += 42;
+    ctx.font = "500 19px 'PingFang SC','Microsoft YaHei',sans-serif";
+    const nLines = wrapLines(ctx, `• ${notes[i]}`, 948, 2);
+    nLines.forEach((line, idx) => {
+      ctx.fillText(line, 68, y + 24 + idx * 25);
+    });
+    y += nLines.length * 25 + 14;
   }
 
   // Footer

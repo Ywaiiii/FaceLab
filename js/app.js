@@ -7,7 +7,7 @@ import {
   cropFaceAvatar,
   detectVideoFrame,
   loadImageToCanvas,
-} from "./detector.js";
+} from "./detector.js?v=20261230b";
 import {
   extractEssentialModel,
   compareEssentialModels,
@@ -15,12 +15,12 @@ import {
   computeLaughMeter,
   analyzeMirrorAndAngle,
   getIsotropicPoints,
-} from "./faceModel.js";
+} from "./faceModel.js?v=20261230b";
 import {
   ensureIdentityNet,
   computeIdentityDescriptor,
   compareIdentityDescriptors,
-} from "./identityNet.js";
+} from "./identityNet.js?v=20261230b";
 import {
   drawWireframeOverlay,
   drawMirrorTriptych,
@@ -28,7 +28,7 @@ import {
   drawGroupSmileOverlay,
   drawGroupSelectionOverlay,
   exportReportPoster,
-} from "./renderers.js";
+} from "./renderers.js?v=20261230b";
 
 const COLD_JOKES = [
   "为什么北极熊不吃企鹅？—— 因为它们在地球两头，点外卖运费太贵了。",
@@ -687,10 +687,11 @@ async function setPairSlot(which, fileOrUrl) {
     else state.pairB = { canvas, model };
 
     slot.classList.add("has-image");
+    const glassesTag = model.quality?.hasSunglasses ? " · 🕶️ 墨镜遮挡" : "";
     renderPreviewCanvas(
       preview,
       canvas,
-      `偏转 ${model.pose.yawDeg}° · 微笑 ${model.expression.smile}%`
+      `偏转 ${model.pose.yawDeg}° · 俯仰 ${model.pose.pitchDeg}°${glassesTag}`
     );
 
     const ready = Boolean(state.pairA && state.pairB);
@@ -713,18 +714,20 @@ function runPairComparison() {
   $("#cmpExportBtn").disabled = false;
 
   const isPersonal = mode === "personal";
-  const heroLabel = isPersonal ? "本质骨相变化度（越低越稳定）" : "综合夫妻相指数";
-  const heroNum = isPersonal ? `${res.changePct}%` : `${res.overallSim}`;
-  const heroUnit = isPersonal ? `（骨相相似度 ${res.boneSim}）` : "/ 100";
+  const heroLabel = isPersonal ? "本质骨相变化度（≤ 5% 为正常拍摄误差）" : "综合夫妻相指数";
+  const heroNum = isPersonal ? (res.withinNoiseFloor ? "< 3%" : `${res.changePct}%`) : `${res.overallSim}`;
+  const heroUnit = isPersonal
+    ? (res.withinNoiseFloor ? `（实测波动 ${res.changePct}% · 骨相一致）` : `（骨相相似度 ${res.boneSim}）`)
+    : "/ 100";
   const labelA = isPersonal ? "图 A · 以前" : "图 A · TA1";
   const labelB = isPersonal ? "图 B · 现在" : "图 B · TA2";
 
   const barsHtml = Object.values(res.groupScores)
     .map(
       (g) => `
-      <div class="metric-row">
-        <div class="metric-row-head"><strong>${escapeHtml(g.label)}</strong><span>${g.score} / 100</span></div>
-        <div class="bar-track"><div class="bar-fill ${g.score < 60 ? "coral" : g.score >= 78 ? "mint" : ""}" style="width:${g.score}%"></div></div>
+      <div class="metric-row" style="${g.occluded ? "opacity:0.58;" : ""}">
+        <div class="metric-row-head"><strong>${escapeHtml(g.label)}</strong><span>${g.occluded ? "已排除" : `${g.score} / 100`}</span></div>
+        <div class="bar-track"><div class="bar-fill ${g.occluded ? "" : g.score < 60 ? "coral" : g.score >= 78 ? "mint" : ""}" style="width:${g.score}%"></div></div>
       </div>`
     )
     .join("");
@@ -733,8 +736,13 @@ function runPairComparison() {
     .map((it) => `<li class="${it.tone || ""}">${escapeHtml(it.text)}</li>`)
     .join("");
 
+  const occlusionHtml = res.occlusionNotice
+    ? `<div class="debias-note warn">${escapeHtml(res.occlusionNotice)}</div>`
+    : "";
+
   $("#cmpResultContent").innerHTML = `
-    <div class="debias-note ${res.yawWarn ? "warn" : ""}">🧭 ${escapeHtml(res.debiasSummary)}</div>
+    ${occlusionHtml}
+    <div class="debias-note ${res.yawWarn && !res.eyeOccluded ? "warn" : ""}">🧭 ${escapeHtml(res.debiasSummary)}</div>
 
     <div class="hero-score-box">
       <div>
@@ -742,18 +750,18 @@ function runPairComparison() {
         <div><span class="hero-number">${escapeHtml(heroNum)}</span><span class="hero-unit">${escapeHtml(heroUnit)}</span></div>
       </div>
       <div style="text-align:right;max-width:440px;">
-        <span class="badge ${isPersonal ? "cyan" : "coral"}">${escapeHtml(res.badge)}</span>
+        <span class="badge ${res.withinNoiseFloor ? "mint" : isPersonal ? "cyan" : "coral"}">${escapeHtml(res.badge)}</span>
         <p class="verdict-text">${escapeHtml(res.verdict)}</p>
       </div>
     </div>
 
     <div class="kpi-grid">
       <div class="kpi-card">
-        <div class="k-label">深度身份特征相似${res.euclidDist !== null ? ` (d=${res.euclidDist})` : ""}</div>
+        <div class="k-label">${res.eyeOccluded ? "全脸像素特征（墨镜降权）" : `深度身份特征相似${res.euclidDist !== null ? ` (d=${res.euclidDist})` : ""}`}</div>
         <div class="k-val" style="color:var(--cyan);">${res.identitySim !== null ? res.identitySim : res.boneSim}</div>
       </div>
       <div class="kpi-card">
-        <div class="k-label">3D 骨相几何相似</div>
+        <div class="k-label">${res.eyeOccluded ? "无遮挡 3D 骨相几何" : "3D 骨相几何相似"}</div>
         <div class="k-val" style="color:var(--mint);">${res.geomSim}</div>
       </div>
       <div class="kpi-card">
@@ -1190,9 +1198,9 @@ function initEvents() {
     exportReportPoster({
       filename: isPersonal ? "facelab-face-change.png" : "facelab-couple-match.png",
       title: isPersonal ? "跨角度本质骨相变化报告" : "双人夫妻相检测报告",
-      subtitle: r.debiasSummary.slice(0, 48),
-      headlineLabel: isPersonal ? "本质骨相变化度" : "综合夫妻相指数",
-      headlineValue: isPersonal ? `${r.changePct}%` : `${r.overallSim} / 100`,
+      subtitle: r.posterSubtitle || r.debiasSummary,
+      headlineLabel: isPersonal ? "本质骨相变化度（≤5% 为正常拍摄误差）" : "综合夫妻相指数",
+      headlineValue: isPersonal ? (r.withinNoiseFloor ? "< 3%" : `${r.changePct}%`) : `${r.overallSim} / 100`,
       badgeText: r.badge,
       verdict: r.verdict,
       thumbs: [
@@ -1203,7 +1211,7 @@ function initEvents() {
       bars: Object.values(r.groupScores).map((g) => ({
         label: g.label,
         value: g.score,
-        color: g.score >= 78 ? "#34d399" : g.score < 60 ? "#fb7185" : "#22d3ee",
+        color: g.occluded ? "#64748b" : g.score >= 78 ? "#34d399" : g.score < 60 ? "#fb7185" : "#22d3ee",
       })),
       notes: r.insights.map((it) => it.text),
     });

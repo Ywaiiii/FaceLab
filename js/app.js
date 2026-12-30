@@ -2,12 +2,14 @@
 import {
   ensureImageLandmarker,
   ensureVideoLandmarker,
+  ensureSsdDetector,
+  ensureLandmark68,
   detectImage,
   detectAllFaces,
   cropFaceAvatar,
   detectVideoFrame,
   loadImageToCanvas,
-} from "./detector.js?v=20261230c";
+} from "./detector.js?v=20261230e";
 import {
   extractEssentialModel,
   compareEssentialModels,
@@ -15,12 +17,12 @@ import {
   computeLaughMeter,
   analyzeMirrorAndAngle,
   getIsotropicPoints,
-} from "./faceModel.js?v=20261230c";
+} from "./faceModel.js?v=20261230e";
 import {
   ensureIdentityNet,
   computeIdentityDescriptor,
   compareIdentityDescriptors,
-} from "./identityNet.js?v=20261230c";
+} from "./identityNet.js?v=20261230e";
 import {
   drawWireframeOverlay,
   drawMirrorTriptych,
@@ -28,7 +30,7 @@ import {
   drawGroupSmileOverlay,
   drawGroupSelectionOverlay,
   exportReportPoster,
-} from "./renderers.js?v=20261230c";
+} from "./renderers.js?v=20261230e";
 
 const COLD_JOKES = [
   "为什么北极熊不吃企鹅？—— 因为它们在地球两头，点外卖运费太贵了。",
@@ -458,7 +460,7 @@ function renderGroupSmileResult(sourceCanvas, items, filteredCount = 0) {
 
 async function handleSmileInput(fileOrUrl) {
   const area = $("#smileResultArea");
-  area.innerHTML = `<div class="result-placeholder">正在本地扫描人脸（支持单人 &amp; 最多 12 人合照）...</div>`;
+  area.innerHTML = `<div class="result-placeholder">正在本地双引擎扫描人脸（支持单人 &amp; 最多 16 人合照 / 口罩帽子遮挡）...</div>`;
   try {
     const canvas = fileOrUrl instanceof HTMLCanvasElement
       ? fileOrUrl
@@ -475,7 +477,7 @@ async function handleSmileInput(fileOrUrl) {
       state.smileMode = "single";
       state.smileGroupItems = [];
       state.smileGroupAnnotated = null;
-      const res = analyzeSmile(faces[0]);
+      const res = analyzeSmile(faces[0], canvas);
       state.smileResult = res;
 
       const toneClass = res.badgeTone || "cyan";
@@ -524,12 +526,12 @@ async function handleSmileInput(fileOrUrl) {
       return;
     }
 
-    // Multi-face group mode (2..12 faces)
+    // Multi-face group mode (2..16 faces)
     state.smileMode = "group";
     const items = faces.map((f, idx) => ({
       idx,
       bbox: f.bbox,
-      result: analyzeSmile(f),
+      result: analyzeSmile(f, canvas),
       avatar: cropFaceAvatar(canvas, f.bbox, 0.34, 160),
       isFakeKing: false,
       isRealKing: false,
@@ -1428,12 +1430,14 @@ async function boot() {
   initEvents();
   drawLaughEcg($("#laughEcgCanvas"), [], LAUGH_THRESHOLD);
 
-  setBanner("loading", "正在本地初始化 AI 人脸引擎（MediaPipe + ResNet-34，加载后完全断网可用）...");
+  setBanner("loading", "正在本地初始化双引擎 AI 人脸模型（MediaPipe + WIDER-FACE SSD + ResNet-34）...");
   try {
     await ensureImageLandmarker();
+    ensureSsdDetector().catch((err) => console.warn("SSD preload skipped:", err));
+    ensureLandmark68().catch((err) => console.warn("Landmark68 preload skipped:", err));
     ensureIdentityNet().catch((err) => console.warn("Identity net preload skipped:", err));
     state.modelReady = true;
-    setBanner("ready", "✅ 本地 AI 引擎就绪！所有图片与视频仅在你的设备浏览器中处理，绝不上传。");
+    setBanner("ready", "✅ 本地双引擎 AI 就绪！支持多人合照、戴口罩/帽子/遮挡识别，所有照片仅在浏览器本地处理。");
   } catch (err) {
     setBanner("error", "⚠️ 本地 AI 引擎加载失败：" + (err.message || err));
   }

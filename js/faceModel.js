@@ -1,6 +1,6 @@
 // Core Pose- & Expression-Invariant Essential Face Model + Smile & Mirror Analytics
 // All computation runs 100% locally in browser JS.
-import { compareIdentityDescriptors } from "./identityNet.js?v=20261230c";
+import { compareIdentityDescriptors } from "./identityNet.js?v=20261230e";
 
 const vSub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const vAdd = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -274,10 +274,10 @@ function detectPhotoQuality(sourceCanvas, P, width, height) {
     const lowerSpread = (rgbDist(mouthPatch, lowerCheekL) + rgbDist(mouthPatch, lowerCheekR) + lipToChinDist) / 3;
     maskColorShift = Math.round(upperToLowerDist);
 
-    // Exclude dark beards on chin by requiring mouthPatch itself to match the uniform lower-cheek fabric color
+    // Exclude dark beards & cast neck shadows by requiring clear uniform fabric color across lower face
     hasMask =
-      (upperToLowerDist > 52 && lowerSpread < 22 && lipToChinDist < 20) ||
-      (upperToLowerDist > 78 && lowerSpread < 30 && lipToChinDist < 22);
+      (upperToLowerDist > 64 && lowerSpread < 21 && lipToChinDist < 18) ||
+      (upperToLowerDist > 85 && lowerSpread < 28 && lipToChinDist < 22);
   } catch {
     // Non-fatal fallback
   }
@@ -782,9 +782,21 @@ export function compareEssentialModels(modelA, modelB, mode = "personal") {
 
 /**
  * Feature 1A: Duchenne Real-Smile vs Workplace Polite-Smile Analyzer.
+ * Supports masked faces gracefully (evaluates eye-smile / smize instead of false fake-smile).
  */
-export function analyzeSmile(det) {
+export function analyzeSmile(det, sourceCanvas = null) {
   const bs = det.blendshapesMap || {};
+  let hasMask = false;
+  if (sourceCanvas && det.landmarks) {
+    try {
+      const P = getIsotropicPoints(det.landmarks, det.width, det.height);
+      const q = detectPhotoQuality(sourceCanvas, P, det.width, det.height);
+      hasMask = Boolean(q.hasMask);
+    } catch {
+      hasMask = false;
+    }
+  }
+
   const smileL = getBS(bs, "mouthSmileLeft");
   const smileR = getBS(bs, "mouthSmileRight");
   const cheekL = getBS(bs, "cheekSquintLeft");
@@ -803,8 +815,30 @@ export function analyzeSmile(det) {
   // MediaPipe cheekSquint/eyeSquint values are subtle (~0.18-0.38 on real laughs, <0.12 on polite smiles).
   const eyeCheekRaw = 0.52 * cheekRaw + 0.48 * eyeSqRaw;
 
-  const mouthScore = Math.round(clamp(mouthRaw * 110, 0, 100));
+  const mouthScore = hasMask ? 0 : Math.round(clamp(mouthRaw * 110, 0, 100));
   const eyeCheekScore = Math.round(clamp((eyeCheekRaw - 0.03) * 320, 0, 100));
+
+  if (hasMask) {
+    const eyeSmileScore = Math.round(clamp(eyeCheekScore * 0.95, 0, 100));
+    const isSmize = eyeCheekScore >= 38;
+    const diffEye = Math.abs(eyeSqL - eyeSqR) + Math.abs(cheekL - cheekR);
+    return {
+      hasMask: true,
+      mouthScore: 0,
+      eyeCheekScore,
+      realSmileScore: isSmize ? Math.max(58, eyeSmileScore) : Math.round(eyeSmileScore * 0.7),
+      politeSmileScore: 0,
+      symmetryScore: Math.round(clamp(100 - diffEye * 110, 40, 100)),
+      smileL: 0,
+      smileR: 0,
+      jawOpen: 0,
+      badge: isSmize ? "😷 口罩弯弯笑眼" : "😷 口罩遮挡 · 仅看眼神",
+      badgeTone: isSmize ? "mint" : "cyan",
+      verdict: isSmize
+        ? "虽然戴着口罩，但眼周笑意藏不住！已切换眼周评估模式，不计入嘴部假笑嫌疑。"
+        : "检测到口罩遮挡下半脸，系统已自动按眼周神态评估，不误判为假笑。",
+    };
+  }
 
   // Duchenne real smile requires both mouth pull AND orbicularis oculi (cheek/eye squint)
   const synergy = Math.min(mouthScore, eyeCheekScore * 1.15);
@@ -858,6 +892,7 @@ export function analyzeSmile(det) {
   }
 
   return {
+    hasMask: false,
     mouthScore,
     eyeCheekScore,
     realSmileScore,

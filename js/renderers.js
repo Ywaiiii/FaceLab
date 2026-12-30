@@ -508,9 +508,11 @@ export function drawGroupSmileOverlay(canvas, sourceCanvas, scoredFaces, highlig
       ? `#${idx + 1} 👑 假笑嫌疑王`
       : isRealKing
         ? `#${idx + 1} ☀️ 最真笑`
-        : result.mouthScore < 16
-          ? `#${idx + 1} 🗿 扑克脸`
-          : `#${idx + 1} 营业 ${result.politeSmileScore}%`;
+        : result.hasMask
+          ? `#${idx + 1} 😷 口罩`
+          : result.mouthScore < 16
+            ? `#${idx + 1} 🗿 扑克脸`
+            : `#${idx + 1} 营业 ${result.politeSmileScore}%`;
 
     const fontSize = Math.round(15 * scale);
     ctx.font = `800 ${fontSize}px 'PingFang SC','Microsoft YaHei',sans-serif`;

@@ -7,7 +7,7 @@ import {
   cropFaceAvatar,
   detectVideoFrame,
   loadImageToCanvas,
-} from "./detector.js?v=20261230b";
+} from "./detector.js?v=20261230c";
 import {
   extractEssentialModel,
   compareEssentialModels,
@@ -15,12 +15,12 @@ import {
   computeLaughMeter,
   analyzeMirrorAndAngle,
   getIsotropicPoints,
-} from "./faceModel.js?v=20261230b";
+} from "./faceModel.js?v=20261230c";
 import {
   ensureIdentityNet,
   computeIdentityDescriptor,
   compareIdentityDescriptors,
-} from "./identityNet.js?v=20261230b";
+} from "./identityNet.js?v=20261230c";
 import {
   drawWireframeOverlay,
   drawMirrorTriptych,
@@ -28,7 +28,7 @@ import {
   drawGroupSmileOverlay,
   drawGroupSelectionOverlay,
   exportReportPoster,
-} from "./renderers.js?v=20261230b";
+} from "./renderers.js?v=20261230c";
 
 const COLD_JOKES = [
   "为什么北极熊不吃企鹅？—— 因为它们在地球两头，点外卖运费太贵了。",
@@ -270,10 +270,51 @@ function initTabs() {
 }
 
 // ==================== TAB 1A: SMILE JUDGE (SINGLE + GROUP UNIFIED) ====================
-function renderGroupSmileResult(sourceCanvas, items) {
+function assignGroupSmileRoles(items) {
+  items.forEach((it, idx) => {
+    it.idx = idx;
+    it.isFakeKing = false;
+    it.isRealKing = false;
+  });
+  const maxPolite = Math.max(...items.map((it) => it.result.politeSmileScore));
+  const maxMouth = Math.max(...items.map((it) => it.result.mouthScore));
+  const allPokerFace = maxPolite < 15 && maxMouth < 22;
+  const noFakeSuspect = maxPolite < 15;
+
+  let fakeIdx = -1;
+  if (!noFakeSuspect) {
+    fakeIdx = 0;
+    for (let i = 1; i < items.length; i++) {
+      const a = items[i].result;
+      const b = items[fakeIdx].result;
+      const scoreA = a.politeSmileScore * 100 + (a.mouthScore - a.eyeCheekScore);
+      const scoreB = b.politeSmileScore * 100 + (b.mouthScore - b.eyeCheekScore);
+      if (scoreA > scoreB) fakeIdx = i;
+    }
+    items[fakeIdx].isFakeKing = true;
+  }
+
+  let realIdx = -1;
+  if (!allPokerFace) {
+    realIdx = items.findIndex((_, i) => i !== fakeIdx);
+    if (realIdx < 0) realIdx = 0;
+    for (let i = 0; i < items.length; i++) {
+      if (i === fakeIdx && items.length > 1) continue;
+      if (items[i].result.realSmileScore > items[realIdx].result.realSmileScore) {
+        realIdx = i;
+      }
+    }
+    items[realIdx].isRealKing = true;
+  }
+
+  return { allPokerFace, noFakeSuspect, fakeIdx, realIdx };
+}
+
+function renderGroupSmileResult(sourceCanvas, items, filteredCount = 0) {
   const area = $("#smileResultArea");
-  const fakeKing = items.find((it) => it.isFakeKing) || items[0];
-  const realKing = items.find((it) => it.isRealKing) || items[0];
+  const roles = assignGroupSmileRoles(items);
+  const fakeKing = roles.fakeIdx >= 0 ? items[roles.fakeIdx] : null;
+  const realKing = roles.realIdx >= 0 ? items[roles.realIdx] : items[0];
 
   // Draw annotated group image into left preview & store copy for export
   const annotated = document.createElement("canvas");
@@ -292,10 +333,15 @@ function renderGroupSmileResult(sourceCanvas, items) {
     return a.result.realSmileScore - b.result.realSmileScore;
   });
 
-  area.innerHTML = `
-    <div class="debias-note">👥 已自动开启【合照抓假笑模式】：共识别出 <strong>${items.length} 张人脸</strong>，按「职场营业指数」从高到低排雷！</div>
+  const filterNote = filteredCount > 0 ? `（已忽略 ${filteredCount} 位路人）` : "";
+  const bannerMsg = roles.allPokerFace
+    ? `🗿 全员高冷扑克脸！共识别 ${items.length} 人${filterNote}，本场合照大家都很严肃，未抓到任何假笑营业人员。`
+    : roles.noFakeSuspect
+      ? `😇 全员走心派！共识别 ${items.length} 人${filterNote}，大家营业感均低于 15%，本场没有明显假笑嫌疑人！`
+      : `👥 已自动开启【合照抓假笑模式】：共识别出 <strong>${items.length} 张人脸</strong>${filterNote}，按「职场营业指数」从高到低排雷！`;
 
-    <div class="spotlight-grid">
+  const leftSpotHtml = fakeKing
+    ? `
       <div class="spotlight-card">
         <div class="face-avatar" id="spotFakeAvatar"></div>
         <div class="spotlight-body">
@@ -303,18 +349,33 @@ function renderGroupSmileResult(sourceCanvas, items) {
           <div class="spotlight-score" style="color:var(--coral);">营业 ${fakeKing.result.politeSmileScore}%</div>
           <div class="spotlight-sub">${escapeHtml(fakeKing.result.badge)} · 眼神 ${fakeKing.result.eyeCheekScore}</div>
         </div>
-      </div>
+      </div>`
+    : `
+      <div class="spotlight-card real">
+        <div class="face-avatar" id="spotFakeAvatar"></div>
+        <div class="spotlight-body">
+          <div class="spotlight-title">${roles.allPokerFace ? "🗿 本场最淡定 · #" + (items[0].idx + 1) : "😇 全员零假笑嫌疑"}</div>
+          <div class="spotlight-score" style="color:var(--cyan);">${roles.allPokerFace ? "全员扑克脸" : "全员真性情"}</div>
+          <div class="spotlight-sub">最高营业指数仅 ${Math.max(...items.map((it) => it.result.politeSmileScore))}%</div>
+        </div>
+      </div>`;
+
+  area.innerHTML = `
+    <div class="debias-note">${bannerMsg}</div>
+
+    <div class="spotlight-grid">
+      ${leftSpotHtml}
       <div class="spotlight-card real">
         <div class="face-avatar" id="spotRealAvatar"></div>
         <div class="spotlight-body">
-          <div class="spotlight-title">☀️ 本场最走心真笑 · #${realKing.idx + 1}</div>
+          <div class="spotlight-title">${roles.allPokerFace ? "🙂 相对最松弛 · #" + (realKing.idx + 1) : "☀️ 本场最走心真笑 · #" + (realKing.idx + 1)}</div>
           <div class="spotlight-score" style="color:var(--mint);">真笑 ${realKing.result.realSmileScore} 分</div>
           <div class="spotlight-sub">${escapeHtml(realKing.result.badge)} · 眼神 ${realKing.result.eyeCheekScore}</div>
         </div>
       </div>
     </div>
 
-    <div style="font-size:12.5px;font-weight:700;color:var(--text-muted);margin-bottom:8px;">全员假笑排雷榜（点击人物在合照中高亮）</div>
+    <div style="font-size:12.5px;font-weight:700;color:var(--text-muted);margin-bottom:8px;">全员假笑排雷榜（点击人物高亮定位${items.length >= 3 ? " · 点右侧 ✕ 可忽略背景路人" : ""}）</div>
     <div class="group-rank-list" id="groupRankList"></div>
   `;
 
@@ -325,11 +386,14 @@ function renderGroupSmileResult(sourceCanvas, items) {
     c.getContext("2d").drawImage(avCanvas, 0, 0);
     host.appendChild(c);
   };
-  mountAvatar($("#spotFakeAvatar"), fakeKing.avatar);
+  mountAvatar($("#spotFakeAvatar"), (fakeKing || items[0]).avatar);
   mountAvatar($("#spotRealAvatar"), realKing.avatar);
 
   const listEl = $("#groupRankList");
   ranked.forEach((it, rankIdx) => {
+    const wrap = document.createElement("div");
+    wrap.className = "group-member-wrap";
+
     const row = document.createElement("button");
     row.type = "button";
     row.className =
@@ -368,9 +432,27 @@ function renderGroupSmileResult(sourceCanvas, items) {
     row.appendChild(info);
     row.addEventListener("click", () => {
       state.smileHighlightIdx = state.smileHighlightIdx === it.idx ? -1 : it.idx;
-      renderGroupSmileResult(sourceCanvas, items);
+      renderGroupSmileResult(sourceCanvas, items, filteredCount);
     });
-    listEl.appendChild(row);
+    wrap.appendChild(row);
+
+    // Allow dropping unwanted background passersby when >= 3 people remain
+    if (items.length >= 3) {
+      const dropBtn = document.createElement("button");
+      dropBtn.type = "button";
+      dropBtn.className = "group-drop-btn";
+      dropBtn.title = "忽略此人（路人）";
+      dropBtn.textContent = "✕";
+      dropBtn.addEventListener("click", () => {
+        const remaining = items.filter((x) => x !== it);
+        state.smileGroupItems = remaining;
+        state.smileHighlightIdx = -1;
+        renderGroupSmileResult(sourceCanvas, remaining, filteredCount + 1);
+      });
+      wrap.appendChild(dropBtn);
+    }
+
+    listEl.appendChild(wrap);
   });
 }
 
@@ -386,7 +468,7 @@ async function handleSmileInput(fileOrUrl) {
     $("#smileSlot").classList.add("has-image");
     renderPreviewCanvas($("#smilePreview"), canvas);
 
-    const faces = await detectAllFaces(canvas);
+    const faces = await detectAllFaces(canvas, { filterPassersby: true });
     $("#smileExportBtn").disabled = false;
 
     if (faces.length === 1) {
@@ -453,31 +535,9 @@ async function handleSmileInput(fileOrUrl) {
       isRealKing: false,
     }));
 
-    // Pick Fake King (highest politeSmileScore; tie-break by mouth - eyeCheek)
-    let fakeIdx = 0;
-    for (let i = 1; i < items.length; i++) {
-      const a = items[i].result;
-      const b = items[fakeIdx].result;
-      const scoreA = a.politeSmileScore * 100 + (a.mouthScore - a.eyeCheekScore);
-      const scoreB = b.politeSmileScore * 100 + (b.mouthScore - b.eyeCheekScore);
-      if (scoreA > scoreB) fakeIdx = i;
-    }
-    items[fakeIdx].isFakeKing = true;
-
-    // Pick Real Smile King (highest realSmileScore; prefer someone other than fakeKing if >= 2 people)
-    let realIdx = items.findIndex((_, i) => i !== fakeIdx);
-    if (realIdx < 0) realIdx = 0;
-    for (let i = 0; i < items.length; i++) {
-      if (i === fakeIdx && items.length > 1) continue;
-      if (items[i].result.realSmileScore > items[realIdx].result.realSmileScore) {
-        realIdx = i;
-      }
-    }
-    items[realIdx].isRealKing = true;
-
     state.smileGroupItems = items;
-    state.smileResult = items[fakeIdx].result;
-    renderGroupSmileResult(canvas, items);
+    state.smileResult = items[0].result;
+    renderGroupSmileResult(canvas, items, faces.filteredCount || 0);
   } catch (err) {
     showInlineError(area, err.message || String(err));
   }
@@ -687,11 +747,14 @@ async function setPairSlot(which, fileOrUrl) {
     else state.pairB = { canvas, model };
 
     slot.classList.add("has-image");
-    const glassesTag = model.quality?.hasSunglasses ? " · 🕶️ 墨镜遮挡" : "";
+    const occTags = [];
+    if (model.quality?.hasSunglasses) occTags.push("🕶️ 墨镜遮挡");
+    if (model.quality?.hasMask) occTags.push("😷 口罩遮挡");
+    const occSuffix = occTags.length ? ` · ${occTags.join(" ")}` : "";
     renderPreviewCanvas(
       preview,
       canvas,
-      `偏转 ${model.pose.yawDeg}° · 俯仰 ${model.pose.pitchDeg}°${glassesTag}`
+      `偏转 ${model.pose.yawDeg}° · 俯仰 ${model.pose.pitchDeg}°${occSuffix}`
     );
 
     const ready = Boolean(state.pairA && state.pairB);
@@ -757,11 +820,23 @@ function runPairComparison() {
 
     <div class="kpi-grid">
       <div class="kpi-card">
-        <div class="k-label">${res.eyeOccluded ? "全脸像素特征（墨镜降权）" : `深度身份特征相似${res.euclidDist !== null ? ` (d=${res.euclidDist})` : ""}`}</div>
-        <div class="k-val" style="color:var(--cyan);">${res.identitySim !== null ? res.identitySim : res.boneSim}</div>
+        <div class="k-label">${
+          !isPersonal
+            ? "气质脸缘指数"
+            : res.anyOccluded
+              ? "全脸像素特征（遮挡降权）"
+              : `深度身份特征相似${res.euclidDist !== null ? ` (d=${res.euclidDist})` : ""}`
+        }</div>
+        <div class="k-val" style="color:var(--cyan);">${
+          !isPersonal
+            ? res.coupleAffinitySim
+            : res.identitySim !== null
+              ? res.identitySim
+              : res.boneSim
+        }</div>
       </div>
       <div class="kpi-card">
-        <div class="k-label">${res.eyeOccluded ? "无遮挡 3D 骨相几何" : "3D 骨相几何相似"}</div>
+        <div class="k-label">${res.anyOccluded ? "无遮挡 3D 骨相几何" : "3D 骨相几何相似"}</div>
         <div class="k-val" style="color:var(--mint);">${res.geomSim}</div>
       </div>
       <div class="kpi-card">
@@ -1068,7 +1143,7 @@ function initEvents() {
   $("#smileExportBtn").addEventListener("click", () => {
     if (!state.smileCanvas) return;
     if (state.smileMode === "group" && state.smileGroupItems.length >= 2) {
-      const fakeKing = state.smileGroupItems.find((it) => it.isFakeKing) || state.smileGroupItems[0];
+      const fakeKing = state.smileGroupItems.find((it) => it.isFakeKing) || null;
       const realKing = state.smileGroupItems.find((it) => it.isRealKing) || state.smileGroupItems[0];
       const ranked = [...state.smileGroupItems].sort(
         (a, b) => b.result.politeSmileScore - a.result.politeSmileScore
@@ -1077,20 +1152,25 @@ function initEvents() {
         filename: "facelab-group-smile-report.png",
         title: "合照假笑抓包报告书",
         subtitle: `共检测 ${state.smileGroupItems.length} 人 · 谁在真笑、谁在营业一目了然`,
-        headlineLabel: `假笑嫌疑王（人物 #${fakeKing.idx + 1}）`,
-        headlineValue: `营业 ${fakeKing.result.politeSmileScore}%`,
-        badgeText: `最走心真笑：#${realKing.idx + 1}`,
-        verdict: fakeKing.result.verdict,
+        headlineLabel: fakeKing ? `假笑嫌疑王（人物 #${fakeKing.idx + 1}）` : "全员零假笑嫌疑",
+        headlineValue: fakeKing ? `营业 ${fakeKing.result.politeSmileScore}%` : "全员过关",
+        badgeText: fakeKing ? `最走心真笑：#${realKing.idx + 1}` : "未抓到假笑人员",
+        verdict: fakeKing ? fakeKing.result.verdict : "本场合照大家都很坦诚（或全员高冷扑克脸）！",
         visualCanvas: state.smileGroupAnnotated || state.smileCanvas,
         bars: ranked.slice(0, 6).map((it) => ({
           label: `人物 #${it.idx + 1}（${it.isFakeKing ? "假笑嫌疑王" : it.isRealKing ? "最真笑" : it.result.badge}）· 营业感`,
           value: it.result.politeSmileScore,
           color: it.isFakeKing ? "#fb7185" : it.isRealKing ? "#34d399" : "#22d3ee",
         })),
-        notes: [
-          `👑 假笑嫌疑王：人物 #${fakeKing.idx + 1}（营业 ${fakeKing.result.politeSmileScore}% / 眼神 ${fakeKing.result.eyeCheekScore}）`,
-          `☀️ 最走心真笑：人物 #${realKing.idx + 1}（真笑含金量 ${realKing.result.realSmileScore} 分）`,
-        ],
+        notes: fakeKing
+          ? [
+              `👑 假笑嫌疑王：人物 #${fakeKing.idx + 1}（营业 ${fakeKing.result.politeSmileScore}% / 眼神 ${fakeKing.result.eyeCheekScore}）`,
+              `☀️ 最走心真笑：人物 #${realKing.idx + 1}（真笑含金量 ${realKing.result.realSmileScore} 分）`,
+            ]
+          : [
+              `本场未检出明显假笑人员（最高营业指数仅 ${ranked[0].result.politeSmileScore}%）`,
+              `☀️ 最走心表现：人物 #${realKing.idx + 1}（真笑含金量 ${realKing.result.realSmileScore} 分）`,
+            ],
       });
       return;
     }
@@ -1305,6 +1385,14 @@ function initEvents() {
         "100% 本地 ResNet-34 + 3D 骨相模型自动对齐计算",
       ],
     });
+  });
+
+  // Poster preview modal close handlers (WeChat / mobile long-press friendly)
+  const closePosterModal = () => $("#posterModal").classList.remove("open");
+  $("#posterCloseBtn").addEventListener("click", closePosterModal);
+  $("#posterCloseBtn2").addEventListener("click", closePosterModal);
+  $("#posterModal").addEventListener("click", (e) => {
+    if (e.target === $("#posterModal")) closePosterModal();
   });
 
   // Camera modal controls

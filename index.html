@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>颜趣 FaceLab · 100% 本地 AI 趣味人脸实验室</title>
-  <link rel="stylesheet" href="./css/styles.css?v=20261230b" />
+  <link rel="stylesheet" href="./css/styles.css?v=20261230c" />
 </head>
 <body>
   <div class="app-shell">
@@ -375,6 +375,26 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=20261230b"></script>
+  <!-- Poster Preview Modal (WeChat / mobile long-press friendly!) -->
+  <div class="modal-backdrop" id="posterModal">
+    <div class="modal-box poster-modal-box">
+      <div class="card-head" style="margin-bottom: 10px;">
+        <div>
+          <h3 class="card-title">🖼️ 报告海报已生成</h3>
+          <p class="card-desc">📱 手机 / 微信端请<strong>长按下方图片</strong>保存或转发给好友 · 电脑可直接点下载</p>
+        </div>
+        <button class="btn btn-sm" id="posterCloseBtn" type="button">✕ 关闭</button>
+      </div>
+      <div class="poster-preview-scroll">
+        <img id="posterPreviewImg" alt="颜趣 FaceLab 报告海报" />
+      </div>
+      <div class="btn-row" style="justify-content: flex-end; margin-top: 12px;">
+        <button class="btn btn-sm" id="posterCloseBtn2" type="button">返回</button>
+        <a class="btn btn-primary btn-sm" id="posterDownloadBtn" download="facelab-report.png" href="#">⬇️ 下载高清 PNG</a>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js?v=20261230c"></script>
 </body>
 </html>

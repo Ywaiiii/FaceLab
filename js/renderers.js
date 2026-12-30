@@ -435,10 +435,24 @@ export function exportReportPoster({
   ctx.textAlign = "center";
   ctx.fillText("100% 浏览器本地算力运算 · 照片未上传至任何服务器 · 仅供娱乐与日常记录", W / 2, H - 30);
 
-  const link = document.createElement("a");
-  link.download = filename;
-  link.href = canvas.toDataURL("image/png");
-  link.click();
+  const dataUrl = canvas.toDataURL("image/png");
+
+  // Show in-page <img> preview modal so mobile/WeChat users can long-press to save or forward!
+  const modal = document.getElementById("posterModal");
+  const previewImg = document.getElementById("posterPreviewImg");
+  const dlLink = document.getElementById("posterDownloadBtn");
+  if (modal && previewImg && dlLink) {
+    previewImg.src = dataUrl;
+    dlLink.href = dataUrl;
+    dlLink.download = filename;
+    modal.classList.add("open");
+  } else {
+    const link = document.createElement("a");
+    link.download = filename;
+    link.href = dataUrl;
+    link.click();
+  }
+  return { dataUrl, filename };
 }
 
 
@@ -494,7 +508,9 @@ export function drawGroupSmileOverlay(canvas, sourceCanvas, scoredFaces, highlig
       ? `#${idx + 1} 👑 假笑嫌疑王`
       : isRealKing
         ? `#${idx + 1} ☀️ 最真笑`
-        : `#${idx + 1} 营业 ${result.politeSmileScore}%`;
+        : result.mouthScore < 16
+          ? `#${idx + 1} 🗿 扑克脸`
+          : `#${idx + 1} 营业 ${result.politeSmileScore}%`;
 
     const fontSize = Math.round(15 * scale);
     ctx.font = `800 ${fontSize}px 'PingFang SC','Microsoft YaHei',sans-serif`;

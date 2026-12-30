@@ -134,13 +134,14 @@ export async function detectImage(canvas) {
   };
 }
 
-export async function detectAllFaces(canvas) {
+export async function detectAllFaces(canvas, options = {}) {
+  const { filterPassersby = true } = options;
   const lm = await ensureMultiFaceLandmarker();
   const res = lm.detect(canvas);
   if (!res.faceLandmarks || res.faceLandmarks.length === 0) {
     throw new Error("未检测到清晰人脸，请换一张清晰正面照片再试。");
   }
-  const faces = res.faceLandmarks.map((landmarks, idx) => ({
+  let faces = res.faceLandmarks.map((landmarks, idx) => ({
     landmarks,
     blendshapesMap: blendshapesToMap(res.faceBlendshapes, idx),
     matrix:
@@ -151,8 +152,24 @@ export async function detectAllFaces(canvas) {
     width: canvas.width,
     height: canvas.height,
   }));
+
+  // Auto-filter tiny distant background passersby when >= 2 faces exist
+  let filteredCount = 0;
+  if (filterPassersby && faces.length >= 2) {
+    const maxArea = Math.max(...faces.map((f) => f.bbox.area));
+    const imgArea = Math.max(1, canvas.width * canvas.height);
+    const kept = faces.filter(
+      (f) => f.bbox.area >= maxArea * 0.14 || f.bbox.area >= imgArea * 0.01
+    );
+    if (kept.length >= 1 && kept.length < faces.length) {
+      filteredCount = faces.length - kept.length;
+      faces = kept;
+    }
+  }
+
   // Sort left-to-right for intuitive numbering (#1, #2, #3...)
   faces.sort((a, b) => a.bbox.cx - b.bbox.cx);
+  faces.filteredCount = filteredCount;
   return faces;
 }
 
